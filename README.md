@@ -17,7 +17,27 @@ Komunikator peer-to-peer bez serwera pośredniczącego. Wiadomości są szyfrowa
 | Katalog | Zawartość |
 | --- | --- |
 | `core/` | Rdzeń w Ruście: tożsamość, zaproszenia, szyfrowanie, format ramek, baza, kolejka wysyłki |
-| `android/` | Aplikacja na Androida (Kotlin) — w przygotowaniu |
+| `ffi/` | Powiązania rdzenia dla Kotlina (UniFFI) |
+| `android/` | Aplikacja na Androida (Kotlin, Jetpack Compose) |
+| `scripts/` | Skrypty budowania |
+
+## Wersja testowa
+
+Każda zmiana w gałęzi `main` jest automatycznie budowana i publikowana w zakładce
+[Releases](https://github.com/Pioterbee/Prometh/releases) jako **„Wersja testowa”** (plik `prometh-testowa.apk`).
+Pobierz go na telefonie z Androidem 8.0 lub nowszym i otwórz — system poprosi o zgodę na instalację z nieznanego źródła.
+
+## Budowanie lokalnie
+
+Wymagania: Rust, [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk), Android SDK z NDK, JDK 17.
+
+```sh
+export ANDROID_NDK_HOME=/ścieżka/do/ndk
+./scripts/build-android-core.sh      # rdzeń na Androida + powiązania Kotlin
+cd android && ./gradlew assembleDebug
+```
+
+Testy rdzenia: `cargo test`. Testy na urządzeniu lub emulatorze: `./gradlew connectedDebugAndroidTest`.
 
 ## Licencja
 
