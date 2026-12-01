@@ -1,3 +1,3 @@
 [workspace]
-members = ["core", "ffi"]
+members = ["core", "net", "ffi"]
 resolver = "2"

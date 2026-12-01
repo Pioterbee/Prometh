@@ -7,6 +7,9 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.github.pioterbee.prometh.AppState
+import io.github.pioterbee.prometh.PENDING_ONION
+import io.github.pioterbee.prometh.core.NetworkPhase
+import io.github.pioterbee.prometh.core.NetworkStatus
 import io.github.pioterbee.prometh.PromethApp
 import io.github.pioterbee.prometh.core.CoreException
 import io.github.pioterbee.prometh.core.PromethCore
@@ -27,9 +30,26 @@ val core: PromethCore
  */
 inline fun <T> mutate(block: () -> T): Result<T> {
     val r = runCatching(block)
-    if (r.isSuccess) AppState.changed()
+    if (r.isSuccess) {
+        AppState.changed()
+        // Coś mogło trafić do kolejki — wyślij od razu.
+        PromethApp.instance.flush()
+    }
     return r
 }
+
+/** Opis stanu połączenia z siecią Tor do paska aplikacji. */
+fun networkLabel(status: NetworkStatus?): String = when (status?.phase) {
+    null, NetworkPhase.STARTING -> "Uruchamianie…"
+    NetworkPhase.BOOTSTRAPPING -> "Łączenie z siecią Tor ${status.bootstrapPercent.toInt()}%"
+    NetworkPhase.PUBLISHING -> "Publikowanie adresu…"
+    NetworkPhase.ONLINE -> "Połączono przez Tor"
+    NetworkPhase.OFFLINE -> "Brak połączenia — ponawiam"
+    NetworkPhase.STOPPED -> "Zatrzymano"
+}
+
+/** Czy mamy już własny adres `.onion` (potrzebny do zaproszeń). */
+fun hasOnion(): Boolean = core.profile().onion.let { it.isNotEmpty() && it != PENDING_ONION }
 
 /** Komunikat błędu po polsku. */
 fun Throwable.userMessage(): String = when (this) {

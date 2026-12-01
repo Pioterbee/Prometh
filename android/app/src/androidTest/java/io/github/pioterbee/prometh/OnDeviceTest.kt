@@ -9,6 +9,10 @@ import io.github.pioterbee.prometh.core.CoreException
 import io.github.pioterbee.prometh.core.Event
 import io.github.pioterbee.prometh.core.InviteKind
 import io.github.pioterbee.prometh.core.MessageStatus
+import io.github.pioterbee.prometh.core.NetListener
+import io.github.pioterbee.prometh.core.Network
+import io.github.pioterbee.prometh.core.NetworkPhase
+import io.github.pioterbee.prometh.core.NetworkStatus
 import io.github.pioterbee.prometh.core.PromethCore
 import io.github.pioterbee.prometh.core.qrInviteTtlMs
 import java.io.File
@@ -90,6 +94,28 @@ class OnDeviceTest {
         val second = DbKeyStore.getOrCreate(context)
         assertEquals(32, first.size)
         assertArrayEquals(first, second)
+    }
+
+    @Test
+    fun torNetworkStartsAndReportsProgress() {
+        val core = PromethCore.open(freshDb("net"), ByteArray(32) { 3 })
+        val statuses = java.util.Collections.synchronizedList(mutableListOf<NetworkStatus>())
+        val listener = object : NetListener {
+            override fun onEvent(event: Event) {}
+            override fun onStatus(status: NetworkStatus) { statuses.add(status) }
+        }
+        val dir = File(context.cacheDir, "tor-test").apply { deleteRecursively(); mkdirs() }
+        val net = Network.start(core, File(dir, "state").path, File(dir, "cache").path, listener)
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline &&
+            statuses.none { it.phase != NetworkPhase.STARTING }
+        ) {
+            Thread.sleep(250)
+        }
+        assertTrue("Tor powinien zacząć się łączyć: $statuses", statuses.any { it.phase != NetworkPhase.STARTING })
+        net.stop()
+        net.close()
+        core.close()
     }
 
     @Test

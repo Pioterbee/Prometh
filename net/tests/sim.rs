@@ -1,0 +1,254 @@
+//! Transport na symulowanej sieci: telefony łączą się kanałami w pamięci,
+//! a adres `.onion` wskazuje silnik odbiorcy. Testuje cały przepływ
+//! z prawdziwym protokołem przewodowym, bez Tora.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use prometh_core::{ContactState, Event, InviteKind, MessageStatus, Prometh, QR_INVITE_TTL_MS};
+use prometh_net::{
+    now_ms, BoxStream, ConnectFuture, Connector, Engine, Listener, NetStatus, SharedCore,
+};
+use tempfile::TempDir;
+
+#[derive(Default)]
+struct Recorder {
+    events: Mutex<Vec<Event>>,
+}
+
+impl Listener for Recorder {
+    fn on_event(&self, e: Event) {
+        self.events.lock().unwrap().push(e);
+    }
+    fn on_status(&self, _: NetStatus) {}
+}
+
+/// Sieć w pamięci: adres → silnik. Adresy z `offline` nie odpowiadają.
+#[derive(Default)]
+struct SimNet {
+    nodes: Mutex<HashMap<String, Arc<Engine>>>,
+    offline: Mutex<Vec<String>>,
+}
+
+struct SimConnector(Arc<SimNet>);
+
+impl Connector for SimConnector {
+    fn connect<'a>(&'a self, onion: &'a str) -> ConnectFuture<'a> {
+        Box::pin(async move {
+            if self.0.offline.lock().unwrap().iter().any(|o| o == onion) {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            let engine = self
+                .0
+                .nodes
+                .lock()
+                .unwrap()
+                .get(onion)
+                .cloned()
+                .ok_or(io::ErrorKind::NotFound)?;
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let _ = engine.handle_incoming(server).await;
+            });
+            Ok(Box::new(client) as BoxStream)
+        })
+    }
+}
+
+struct Node {
+    core: SharedCore,
+    engine: Arc<Engine>,
+    events: Arc<Recorder>,
+    connector: SimConnector,
+    _dir: TempDir,
+}
+
+impl Node {
+    fn new(net: &Arc<SimNet>, name: &str) -> Node {
+        let dir = TempDir::new().unwrap();
+        let mut p = Prometh::open(dir.path().join("p.db"), &[name.len() as u8; 32]).unwrap();
+        let onion = format!("{}.onion", name.to_lowercase());
+        p.set_profile(name, &onion).unwrap();
+        let core: SharedCore = Arc::new(Mutex::new(p));
+        let events = Arc::new(Recorder::default());
+        let engine = Engine::new(core.clone(), events.clone());
+        net.nodes.lock().unwrap().insert(onion, engine.clone());
+        Node {
+            core,
+            engine,
+            events,
+            connector: SimConnector(net.clone()),
+            _dir: dir,
+        }
+    }
+
+    async fn flush(&self) {
+        self.engine.flush_once(&self.connector).await;
+    }
+
+    fn core(&self) -> std::sync::MutexGuard<'_, Prometh> {
+        self.core.lock().unwrap()
+    }
+}
+
+/// Kilka rund wysyłki po obu stronach (odpowiedzi, potwierdzenia).
+async fn settle(a: &Node, b: &Node) {
+    for _ in 0..4 {
+        a.flush().await;
+        b.flush().await;
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn pairing_and_conversation_over_wire_protocol() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+
+    let qr = ania
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let ania_id = bartek.core().accept_invite(&qr, now_ms()).unwrap();
+    settle(&bartek, &ania).await;
+
+    assert_eq!(
+        bartek.core().contact(ania_id).unwrap().state,
+        ContactState::Active
+    );
+    let bartek_id = ania.core().contacts().unwrap()[0].id;
+    assert!(ania
+        .events
+        .events
+        .lock()
+        .unwrap()
+        .contains(&Event::ContactAdded {
+            contact_id: bartek_id
+        }));
+
+    let mid = bartek
+        .core()
+        .send_text(ania_id, "Cześć przez sieć!", None, now_ms())
+        .unwrap();
+    settle(&bartek, &ania).await;
+
+    assert_eq!(
+        ania.core().messages(bartek_id).unwrap()[0].text,
+        "Cześć przez sieć!"
+    );
+    assert_eq!(
+        bartek.core().messages(ania_id).unwrap()[0].status,
+        MessageStatus::Delivered
+    );
+    assert!(ania
+        .events
+        .events
+        .lock()
+        .unwrap()
+        .contains(&Event::MessageReceived {
+            contact_id: bartek_id,
+            message_id: mid
+        }));
+    // Kolejki puste po obu stronach.
+    assert!(ania
+        .core()
+        .due_frames(now_ms() + 3_600_000)
+        .unwrap()
+        .is_empty());
+    assert!(bartek
+        .core()
+        .due_frames(now_ms() + 3_600_000)
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn offline_recipient_gets_messages_after_coming_back() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+    let qr = ania
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let ania_id = bartek.core().accept_invite(&qr, now_ms()).unwrap();
+    settle(&bartek, &ania).await;
+
+    net.offline.lock().unwrap().push("ania.onion".into());
+    bartek
+        .core()
+        .send_text(ania_id, "jesteś?", None, now_ms())
+        .unwrap();
+    bartek.flush().await;
+    // Nieudana próba: ramka czeka z odroczoną wysyłką.
+    assert!(bartek.core().due_frames(now_ms()).unwrap().is_empty());
+    assert_eq!(
+        bartek.core().due_frames(now_ms() + 31_000).unwrap().len(),
+        1
+    );
+
+    net.offline.lock().unwrap().clear();
+    bartek.core().contact_online(ania_id, now_ms()).unwrap();
+    settle(&bartek, &ania).await;
+    let bartek_id = ania.core().contacts().unwrap()[0].id;
+    assert_eq!(ania.core().messages(bartek_id).unwrap()[0].text, "jesteś?");
+}
+
+#[tokio::test]
+async fn incoming_message_triggers_reply_queue_immediately() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+    let qr = ania
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let ania_id = bartek.core().accept_invite(&qr, now_ms()).unwrap();
+    settle(&bartek, &ania).await;
+    let bartek_id = ania.core().contacts().unwrap()[0].id;
+
+    // Ania pisze, gdy Bartek jest offline — próba się nie udaje i czeka 30 s.
+    net.offline.lock().unwrap().push("bartek.onion".into());
+    ania.core()
+        .send_text(bartek_id, "odezwij się", None, now_ms())
+        .unwrap();
+    ania.flush().await;
+    assert!(ania.core().due_frames(now_ms()).unwrap().is_empty());
+
+    // Bartek wraca i pisze do Ani — Ania od razu wie, że jest online.
+    net.offline.lock().unwrap().clear();
+    bartek
+        .core()
+        .send_text(ania_id, "jestem", None, now_ms())
+        .unwrap();
+    bartek.flush().await;
+    assert!(!ania.core().due_frames(now_ms()).unwrap().is_empty());
+    ania.flush().await;
+    let texts: Vec<_> = bartek
+        .core()
+        .messages(ania_id)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert!(texts.contains(&"odezwij się".to_string()));
+}
+
+#[tokio::test]
+async fn garbage_connection_is_rejected_without_crashing() {
+    use tokio::io::AsyncWriteExt;
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let (mut client, server) = tokio::io::duplex(1024);
+    let engine = ania.engine.clone();
+    let h = tokio::spawn(async move { engine.handle_incoming(server).await });
+    client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(5), h)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(r.is_err());
+}

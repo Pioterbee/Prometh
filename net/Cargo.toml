@@ -1,0 +1,24 @@
+[package]
+name = "prometh-net"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "GPL-3.0-only"
+description = "Transport Prometh: wymiana ramek między telefonami przez usługi cebulowe Tor (Arti)"
+publish = false
+
+[dependencies]
+prometh-core = { path = "../core" }
+arti-client = { version = "0.48", default-features = false, features = ["tokio", "rustls", "compression", "keymgr", "onion-service-service", "onion-service-client"] }
+tor-hsservice = "0.48"
+tor-cell = "0.48"
+tor-proto = "0.48"
+tor-rtcompat = "0.48"
+safelog = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "time", "sync", "macros"] }
+futures = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "time", "sync", "macros", "test-util"] }

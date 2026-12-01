@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.github.pioterbee.prometh.AppState
+import io.github.pioterbee.prometh.PENDING_ONION
 
 /** Ustawienia: profil, potwierdzenia przeczytania, informacje. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,11 +86,19 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Połączenie", style = MaterialTheme.typography.titleMedium)
+                    Text(networkLabel(AppState.net), style = MaterialTheme.typography.bodyMedium)
+                    val onion = profile.onion.takeIf { it != PENDING_ONION && it.isNotEmpty() }
                     Text(
-                        "Wersja testowa: łączenie telefonów przez sieć Tor dojdzie w następnym etapie. " +
-                            "Do tego czasu wiadomości czekają w kolejce na wysłanie.",
+                        if (onion != null) "Twój adres w sieci Tor:\n$onion" else "Adres w sieci Tor jeszcze niegotowy",
+                        fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    AppState.net?.detail?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    AppState.netError?.let {
+                        Text("Błąd sieci: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
 

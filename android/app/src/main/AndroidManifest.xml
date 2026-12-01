@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Połączenia przez sieć Tor -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Działanie w tle i powiadomienia o wiadomościach (US-4.3) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Skanowanie kodów QR przy dodawaniu kontaktu -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -35,5 +43,15 @@
                 <data android:scheme="prometh" android:host="dodaj" />
             </intent-filter>
         </activity>
+
+        <!-- Utrzymuje połączenie z siecią Tor, gdy aplikacja jest w tle (US-4.3) -->
+        <service
+            android:name=".NetworkService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Peer-to-peer messaging: keeps the device's Tor onion service reachable so contacts can deliver messages directly, without any server." />
+        </service>
     </application>
 </manifest>

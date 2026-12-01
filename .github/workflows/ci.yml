@@ -28,6 +28,18 @@ jobs:
       - name: Testy
         run: cargo test --all-targets
 
+  tor:
+    name: Test na prawdziwej sieci Tor
+    runs-on: ubuntu-latest
+    needs: core
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dwa węzły Prometh rozmawiają przez Tor
+        run: cargo test -p prometh-net --test tor_live -- --ignored --nocapture
+
   android:
     name: Aplikacja Android — APK
     runs-on: ubuntu-latest

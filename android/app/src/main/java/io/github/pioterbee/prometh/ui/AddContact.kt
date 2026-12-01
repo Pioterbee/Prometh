@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import io.github.pioterbee.prometh.AppState
 import io.github.pioterbee.prometh.core.InviteKind
 import io.github.pioterbee.prometh.core.linkInviteTtlMs
 import io.github.pioterbee.prometh.core.qrInviteTtlMs
@@ -58,6 +59,12 @@ import kotlinx.coroutines.delay
 @Composable
 fun AddContactScreen(nav: Navigator) {
     val context = LocalContext.current
+    val revision = AppState.revision
+    val ready = remember(revision) { hasOnion() }
+    if (!ready) {
+        WaitingForOnion(nav)
+        return
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var pasted by remember { mutableStateOf("") }
 
@@ -194,4 +201,40 @@ fun extractInvite(text: String): String {
     val start = text.indexOf("prometh://")
     if (start < 0) return text.trim()
     return text.substring(start).takeWhile { !it.isWhitespace() }
+}
+
+/** Zaproszenia wymagają własnego adresu .onion — czekamy, aż Tor go opublikuje. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WaitingForOnion(nav: Navigator) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Dodaj kontakt") },
+                navigationIcon = {
+                    IconButton(onClick = { nav.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            androidx.compose.material3.CircularProgressIndicator()
+            Spacer(Modifier.height(24.dp))
+            Text(networkLabel(AppState.net), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Zaproszenie zawiera Twój adres w sieci Tor. Przy pierwszym uruchomieniu " +
+                    "jego przygotowanie może potrwać minutę lub dwie.",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }

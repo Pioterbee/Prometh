@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use prometh_core as core;
+use prometh_net as net;
 
 uniffi::setup_scaffolding!();
 
@@ -311,7 +312,7 @@ pub fn invite_preview(text: String) -> Result<InvitePreview> {
 /// Rdzeń komunikatora. Bezpieczny wątkowo — wywołania są serializowane.
 #[derive(uniffi::Object)]
 pub struct PromethCore {
-    inner: Mutex<core::Prometh>,
+    inner: Arc<Mutex<core::Prometh>>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -353,7 +354,7 @@ impl PromethCore {
         let key = key32(&db_key)?;
         let p = core::Prometh::open(path, &key)?;
         Ok(Arc::new(PromethCore {
-            inner: Mutex::new(p),
+            inner: Arc::new(Mutex::new(p)),
         }))
     }
 
@@ -494,6 +495,113 @@ impl PromethCore {
 
     pub fn receive_frame(&self, bytes: Vec<u8>, now: i64) -> Result<Event> {
         Ok(self.lock().receive_frame(&bytes, now)?.into())
+    }
+}
+
+// ----------------------------------------------------------------------
+// Sieć (Tor)
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkPhase {
+    Starting,
+    Bootstrapping,
+    Publishing,
+    Online,
+    Offline,
+    Stopped,
+}
+
+impl From<net::NetPhase> for NetworkPhase {
+    fn from(p: net::NetPhase) -> Self {
+        match p {
+            net::NetPhase::Starting => NetworkPhase::Starting,
+            net::NetPhase::Bootstrapping => NetworkPhase::Bootstrapping,
+            net::NetPhase::Publishing => NetworkPhase::Publishing,
+            net::NetPhase::Online => NetworkPhase::Online,
+            net::NetPhase::Offline => NetworkPhase::Offline,
+            net::NetPhase::Stopped => NetworkPhase::Stopped,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NetworkStatus {
+    pub phase: NetworkPhase,
+    pub bootstrap_percent: u8,
+    pub onion: Option<String>,
+    pub detail: String,
+}
+
+impl From<net::NetStatus> for NetworkStatus {
+    fn from(s: net::NetStatus) -> Self {
+        NetworkStatus {
+            phase: s.phase.into(),
+            bootstrap_percent: s.bootstrap_percent,
+            onion: s.onion,
+            detail: s.detail,
+        }
+    }
+}
+
+/// Odbiorca zdarzeń sieci, implementowany w Kotlinie.
+/// Wywoływany z wątków sieci — implementacja musi sama przejść na wątek UI.
+#[uniffi::export(with_foreign)]
+pub trait NetListener: Send + Sync {
+    fn on_event(&self, event: Event);
+    fn on_status(&self, status: NetworkStatus);
+}
+
+struct ListenerAdapter(Arc<dyn NetListener>);
+
+impl net::Listener for ListenerAdapter {
+    fn on_event(&self, event: core::Event) {
+        self.0.on_event(event.into());
+    }
+    fn on_status(&self, status: net::NetStatus) {
+        self.0.on_status(status.into());
+    }
+}
+
+/// Transport przez sieć Tor: własna usługa `.onion`, wysyłka kolejki, odbiór.
+#[derive(uniffi::Object)]
+pub struct Network {
+    inner: Arc<net::TorNetwork>,
+}
+
+#[uniffi::export]
+impl Network {
+    /// Uruchamia Tor w tle. `state_dir` musi być trwały (klucz adresu `.onion`).
+    #[uniffi::constructor]
+    pub fn start(
+        core: Arc<PromethCore>,
+        state_dir: String,
+        cache_dir: String,
+        listener: Arc<dyn NetListener>,
+    ) -> Result<Arc<Self>> {
+        let inner = net::TorNetwork::start(
+            core.inner.clone(),
+            state_dir.into(),
+            cache_dir.into(),
+            Arc::new(ListenerAdapter(listener)),
+        )
+        .map_err(|e| CoreError::Internal {
+            reason: e.to_string(),
+        })?;
+        Ok(Arc::new(Network { inner }))
+    }
+
+    pub fn status(&self) -> NetworkStatus {
+        self.inner.status().into()
+    }
+
+    /// Wyślij kolejkę teraz (po napisaniu wiadomości, akceptacji itp.).
+    pub fn flush(&self) {
+        self.inner.flush();
+    }
+
+    pub fn stop(&self) {
+        self.inner.stop();
     }
 }
 

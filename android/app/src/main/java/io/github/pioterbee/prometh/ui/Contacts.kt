@@ -51,7 +51,16 @@ fun ContactsScreen(nav: Navigator) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Prometh") },
+                title = {
+                    Column {
+                        Text("Prometh")
+                        Text(
+                            networkLabel(AppState.net),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
                 actions = {
                     IconButton(onClick = { nav.push(Screen.Settings) }) {
                         Icon(Icons.Default.Settings, contentDescription = "Ustawienia")
