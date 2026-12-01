@@ -15,13 +15,14 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \
   build --release -p prometh-ffi --lib
 
 echo "==> Generowanie powiązań Kotlin (UniFFI)"
-cargo build --release -p prometh-ffi
+# Wersja debug: wydanie ma przycięte symbole, a z nimi metadane UniFFI.
+cargo build -p prometh-ffi
 case "$(uname -s)" in
-  Darwin) HOST_LIB=target/release/libprometh_ffi.dylib ;;
-  *)      HOST_LIB=target/release/libprometh_ffi.so ;;
+  Darwin) HOST_LIB=target/debug/libprometh_ffi.dylib ;;
+  *)      HOST_LIB=target/debug/libprometh_ffi.so ;;
 esac
 rm -rf android/app/src/generated/kotlin
-cargo run --release -p prometh-ffi --bin uniffi-bindgen -- generate \
+cargo run -p prometh-ffi --bin uniffi-bindgen -- generate \
   --library "$HOST_LIB" --language kotlin \
   --out-dir android/app/src/generated/kotlin --no-format
 
