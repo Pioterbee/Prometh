@@ -74,9 +74,22 @@ pub struct Contact {
     pub state: ContactState,
     pub verified: bool,
     pub created_at: i64,
+    /// Kiedy ostatnio mieliśmy z kontaktem udane połączenie (US-4.2).
+    pub last_seen: Option<i64>,
+    /// Trwa odnawianie sesji szyfrowania (np. po przeniesieniu na nowy telefon).
+    pub renewing_session: bool,
 }
 
+/// Kontakt uznajemy za osiągalnego, jeśli połączenie było w ciągu tylu ms.
+pub const REACHABLE_WINDOW_MS: i64 = 2 * 60 * 1000;
+
 impl Contact {
+    /// Czy kontakt jest teraz osiągalny (udane połączenie w ostatnich 2 minutach).
+    pub fn reachable(&self, now: i64) -> bool {
+        self.last_seen
+            .is_some_and(|t| now - t <= REACHABLE_WINDOW_MS)
+    }
+
     /// Nazwa do wyświetlenia: lokalna, jeśli ustawiona.
     pub fn display_name(&self) -> &str {
         self.local_name.as_deref().unwrap_or(&self.name)
@@ -195,6 +208,12 @@ pub enum Event {
         contact_id: ContactId,
         ids: Vec<MessageId>,
     },
+    /// Kontakt poprosił o odnowienie sesji — odpowiedź jest w kolejce.
+    SessionRenewalRequested { contact_id: ContactId },
+    /// Nasza sesja z kontaktem została odnowiona (po przywróceniu kopii).
+    SessionRenewed { contact_id: ContactId },
+    /// Kontakt przeniósł konto na nowe urządzenie (US-6.4).
+    ContactChangedDevice { contact_id: ContactId },
     /// Ta sama ramka lub wiadomość przyszła drugi raz — zignorowana.
     Duplicate,
     /// Ramka odrzucona.

@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -112,6 +112,15 @@ fn migrate(conn: &Connection) -> Result<()> {
             "BEGIN; {SCHEMA_V1} PRAGMA user_version = 1; COMMIT;"
         ))?;
     }
-    // Kolejne migracje: if version < 2 { ... }
+    if version < 2 {
+        // v2: dostępność kontaktu (US-4.2) i odnawianie sesji po przeniesieniu (US-6.4).
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE contacts ADD COLUMN last_seen INTEGER;
+             ALTER TABLE contacts ADD COLUMN reset_nonce BLOB;
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

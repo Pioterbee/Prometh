@@ -95,7 +95,16 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
                     ) {
                         Avatar(contact.displayName, size = 36)
                         Spacer(Modifier.width(12.dp))
-                        Text(contact.displayName)
+                        Column {
+                            Text(contact.displayName)
+                            availability(contact)?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         if (contact.verified) {
                             Spacer(Modifier.width(4.dp))
                             Icon(
@@ -166,7 +175,7 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
             ) {
-                items(messages, key = { it.id }) { m -> Bubble(m) }
+                items(messages, key = { it.id }) { m -> Bubble(m, contact) }
             }
         }
     }
@@ -199,7 +208,12 @@ private fun StateBanner(contact: Contact) {
                 "będzie online i potwierdzi znajomość.",
         )
         ContactState.BLOCKED -> InfoBanner("Ten kontakt jest zablokowany.")
-        ContactState.ACTIVE -> Unit
+        ContactState.ACTIVE -> if (contact.renewingSession) {
+            InfoBanner(
+                "Odnawianie szyfrowania z ${contact.name} po przeniesieniu konta. " +
+                    "Wiadomości wyślą się automatycznie, gdy kontakt będzie online.",
+            )
+        }
     }
 }
 
@@ -216,7 +230,7 @@ private fun InfoBanner(text: String) {
 }
 
 @Composable
-private fun Bubble(m: Message) {
+private fun Bubble(m: Message, contact: Contact) {
     val mine = m.outgoing
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(
@@ -242,7 +256,8 @@ private fun Bubble(m: Message) {
                     Spacer(Modifier.width(4.dp))
                     Text(
                         when (m.status) {
-                            MessageStatus.PENDING -> "🕓"
+                            MessageStatus.PENDING ->
+                                if (isReachable(contact)) "🕓" else "🕓 dotrze, gdy ${contact.displayName} będzie online"
                             MessageStatus.DELIVERED -> "✓"
                             MessageStatus.READ -> "✓✓"
                             MessageStatus.FAILED -> "nie wysłano — dotknij, aby ponowić"

@@ -46,6 +46,42 @@ pub enum Body {
     Delivered { ids: Vec<MessageId> },
     /// Potwierdzenie przeczytania.
     Read { ids: Vec<MessageId> },
+    /// Pierwsza wiadomość nowej sesji po przeniesieniu konta na inny telefon.
+    Reset,
+}
+
+/// Wiadomość kontrolna wysyłana bez sesji Olm, podpisana kluczem Ed25519
+/// nadawcy. Służy do odnowienia sesji (np. po przywróceniu kopii zapasowej).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Control {
+    /// Zakodowane [`ControlBody`] — podpisywane dokładnie te bajty.
+    pub body: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlBody {
+    /// „Zgubiłem sesję — podaj mi klucz jednorazowy”.
+    ResetRequest { nonce: [u8; 16], sent_at: i64 },
+    /// Odpowiedź z kluczem jednorazowym do nowej sesji.
+    ResetOffer {
+        nonce: [u8; 16],
+        one_time_key: [u8; 32],
+    },
+}
+
+/// Bajty podpisywane w wiadomości kontrolnej — wiążą nadawcę i odbiorcę.
+pub(crate) fn control_signed_message(
+    sender: &[u8; 32],
+    recipient: &[u8; 32],
+    body: &[u8],
+) -> Vec<u8> {
+    let mut m = Vec::with_capacity(19 + 64 + body.len());
+    m.extend_from_slice(b"prometh-control-v1");
+    m.extend_from_slice(sender);
+    m.extend_from_slice(recipient);
+    m.extend_from_slice(body);
+    m
 }
 
 impl Envelope {

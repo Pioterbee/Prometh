@@ -222,11 +222,20 @@ async fn start_once(
     let svc = service.clone();
     tokio::spawn(async move {
         let mut events = svc.status_events();
+        // Po pierwszym udanym opublikowaniu Arti okresowo odświeża punkty
+        // wprowadzające i deskryptor (stan „Bootstrapping”) — usługa jest wtedy
+        // nadal osiągalna, więc nie pokazujemy tego jako utraty połączenia.
+        let mut was_online = false;
         while let Some(st) = events.next().await {
             let (phase, detail) = match st.state() {
                 ServiceState::Running | ServiceState::DegradedReachable => {
+                    was_online = true;
                     (NetPhase::Online, "Połączono".to_string())
                 }
+                ServiceState::Bootstrapping | ServiceState::Recovering if was_online => (
+                    NetPhase::Online,
+                    "Połączono (odświeżanie adresu)".to_string(),
+                ),
                 ServiceState::Bootstrapping => (
                     NetPhase::Publishing,
                     "Publikowanie adresu .onion".to_string(),

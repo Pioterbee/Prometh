@@ -1,5 +1,20 @@
 package io.github.pioterbee.prometh.ui
 
+import android.app.Activity
+import android.app.KeyguardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import io.github.pioterbee.prometh.PromethApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -102,9 +117,15 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                 }
             }
 
+            OutlinedButton(onClick = { nav.push(Screen.Backup) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Kopia zapasowa")
+            }
+
             OutlinedButton(onClick = onShowOnboarding, modifier = Modifier.fillMaxWidth()) {
                 Text("Pokaż wprowadzenie")
             }
+
+            WipeSection()
 
             Text(
                 "Prometh $version · wolne oprogramowanie na licencji GNU GPL v3",
@@ -112,5 +133,83 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** Usunięcie tożsamości i wszystkich danych z telefonu (US-7.4). */
+@Composable
+private fun WipeSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf(0) } // 0 = nic, 1 = ostrzeżenie, 2 = wpisz USUŃ
+    var typed by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    fun wipe() {
+        busy = true
+        scope.launch {
+            withContext(Dispatchers.IO) { PromethApp.instance.wipeEverything() }
+            (context as? Activity)?.recreate()
+        }
+    }
+
+    val confirmCredential = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result -> if (result.resultCode == Activity.RESULT_OK) wipe() }
+
+    OutlinedButton(
+        onClick = { step = 1 },
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(if (busy) "Usuwanie…" else "Usuń wszystkie dane", color = MaterialTheme.colorScheme.error) }
+
+    if (step == 1) {
+        AlertDialog(
+            onDismissRequest = { step = 0 },
+            title = { Text("Usunąć wszystko?") },
+            text = {
+                Text(
+                    "Z telefonu znikną: Twoja tożsamość, kontakty, wszystkie rozmowy i adres w sieci Tor. " +
+                        "Bez kopii zapasowej nie da się ich odzyskać. Kontakty nie dostaną żadnej informacji.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    step = 0
+                    val keyguard = context.getSystemService(KeyguardManager::class.java)
+                    @Suppress("DEPRECATION")
+                    val intent = if (keyguard?.isDeviceSecure == true) {
+                        keyguard.createConfirmDeviceCredentialIntent(
+                            "Usuń wszystkie dane Prometh",
+                            "Potwierdź blokadą ekranu",
+                        )
+                    } else {
+                        null
+                    }
+                    if (intent != null) confirmCredential.launch(intent) else step = 2
+                }) { Text("Usuń", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { step = 0 }) { Text("Anuluj") } },
+        )
+    }
+    if (step == 2) {
+        // Telefon bez blokady ekranu — potwierdzenie słowem.
+        AlertDialog(
+            onDismissRequest = { step = 0 },
+            title = { Text("Potwierdź usunięcie") },
+            text = {
+                Column {
+                    Text("Wpisz USUŃ, aby potwierdzić.")
+                    OutlinedTextField(value = typed, onValueChange = { typed = it }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = typed.trim().uppercase() == "USUŃ",
+                    onClick = { step = 0; wipe() },
+                ) { Text("Usuń wszystko", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { step = 0 }) { Text("Anuluj") } },
+        )
     }
 }

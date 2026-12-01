@@ -30,6 +30,10 @@ pub enum CoreError {
     ContactExists,
     #[error("Nie znaleziono")]
     NotFound,
+    #[error("Złe hasło albo uszkodzona kopia")]
+    WrongBackupPassword,
+    #[error("Kopia zapasowa: {reason}")]
+    InvalidBackup { reason: String },
     #[error("{reason}")]
     InvalidInput { reason: String },
     #[error("Błąd wewnętrzny: {reason}")]
@@ -48,6 +52,10 @@ impl From<core::Error> for CoreError {
             E::OwnInvite => CoreError::OwnInvite,
             E::ContactExists => CoreError::ContactExists,
             E::ContactNotFound | E::MessageNotFound => CoreError::NotFound,
+            E::WrongBackupPassword => CoreError::WrongBackupPassword,
+            E::InvalidBackup(r) => CoreError::InvalidBackup {
+                reason: r.to_string(),
+            },
             E::InvalidContactState(_) | E::InvalidMessage(_) | E::InvalidFrame(_) => {
                 CoreError::InvalidInput {
                     reason: e.to_string(),
@@ -129,11 +137,15 @@ pub struct Contact {
     pub state: ContactState,
     pub verified: bool,
     pub created_at: i64,
+    pub last_seen: Option<i64>,
+    pub renewing_session: bool,
 }
 
 impl From<core::Contact> for Contact {
     fn from(c: core::Contact) -> Self {
         Contact {
+            last_seen: c.last_seen,
+            renewing_session: c.renewing_session,
             display_name: c.display_name().to_owned(),
             id: c.id,
             name: c.name,
@@ -223,6 +235,9 @@ pub enum Event {
     MessageReceived { contact_id: i64, message_id: String },
     Delivered { contact_id: i64, ids: Vec<String> },
     Read { contact_id: i64, ids: Vec<String> },
+    SessionRenewalRequested { contact_id: i64 },
+    SessionRenewed { contact_id: i64 },
+    ContactChangedDevice { contact_id: i64 },
     Duplicate,
     Rejected { reason: RejectReason },
 }
@@ -249,6 +264,11 @@ impl From<core::Event> for Event {
                 contact_id,
                 ids: ids.iter().map(|i| hex(i)).collect(),
             },
+            E::SessionRenewalRequested { contact_id } => {
+                Event::SessionRenewalRequested { contact_id }
+            }
+            E::SessionRenewed { contact_id } => Event::SessionRenewed { contact_id },
+            E::ContactChangedDevice { contact_id } => Event::ContactChangedDevice { contact_id },
             E::Duplicate => Event::Duplicate,
             E::Rejected(r) => Event::Rejected { reason: r.into() },
         }
@@ -269,6 +289,18 @@ pub fn qr_invite_ttl_ms() -> i64 {
 #[uniffi::export]
 pub fn link_invite_ttl_ms() -> i64 {
     core::LINK_INVITE_TTL_MS
+}
+
+/// Okno „osiągalności” kontaktu w ms (US-4.2).
+#[uniffi::export]
+pub fn reachable_window_ms() -> i64 {
+    core::REACHABLE_WINDOW_MS
+}
+
+/// Minimalna długość hasła kopii zapasowej.
+#[uniffi::export]
+pub fn min_backup_password_chars() -> u32 {
+    core::MIN_BACKUP_PASSWORD_CHARS as u32
 }
 
 /// Prefiks linków zaproszeń (`prometh://dodaj#`).
@@ -339,6 +371,40 @@ fn key32(v: &[u8]) -> Result<[u8; 32]> {
     })
 }
 
+/// Katalog magazynu kluczy Arti względem katalogu stanu Tora — klucz adresu `.onion`.
+const TOR_KEYSTORE_DIR: &str = "keystore";
+
+fn collect_files(
+    base: &std::path::Path,
+    rel: &str,
+    out: &mut Vec<core::BackupFile>,
+) -> std::io::Result<()> {
+    let dir = base.join(rel);
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        let child = format!("{rel}/{name}");
+        if entry.file_type()?.is_dir() {
+            collect_files(base, &child, out)?;
+        } else if core::is_safe_relative_path(&child) {
+            out.push(core::BackupFile {
+                path: child,
+                bytes: std::fs::read(entry.path())?,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn io_err(e: std::io::Error) -> CoreError {
+    CoreError::Internal {
+        reason: e.to_string(),
+    }
+}
+
 impl PromethCore {
     fn lock(&self) -> MutexGuard<'_, core::Prometh> {
         // Panika w innym wątku nie powinna blokować aplikacji na zawsze.
@@ -356,6 +422,61 @@ impl PromethCore {
         Ok(Arc::new(PromethCore {
             inner: Arc::new(Mutex::new(p)),
         }))
+    }
+
+    /// Przywraca konto z kopii do nowej bazy pod `path` (US-6.4) i zapisuje
+    /// klucz adresu `.onion` w `tor_state_dir` (przed uruchomieniem Tora).
+    #[uniffi::constructor]
+    pub fn restore(
+        path: String,
+        db_key: Vec<u8>,
+        backup: Vec<u8>,
+        password: String,
+        tor_state_dir: String,
+        now: i64,
+    ) -> Result<Arc<Self>> {
+        let key = key32(&db_key)?;
+        let (p, files) = core::Prometh::restore_backup(path, &key, &backup, &password, now)?;
+        let base = std::path::Path::new(&tor_state_dir);
+        for f in files {
+            if !core::is_safe_relative_path(&f.path) {
+                continue;
+            }
+            let target = base.join(&f.path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(io_err)?;
+            }
+            std::fs::write(&target, &f.bytes).map_err(io_err)?;
+        }
+        Ok(Arc::new(PromethCore {
+            inner: Arc::new(Mutex::new(p)),
+        }))
+    }
+
+    /// Tworzy zaszyfrowaną kopię zapasową (US-6.3) razem z kluczem adresu `.onion`.
+    pub fn export_backup(
+        &self,
+        password: String,
+        tor_state_dir: String,
+        now: i64,
+    ) -> Result<Vec<u8>> {
+        let mut files = Vec::new();
+        collect_files(
+            std::path::Path::new(&tor_state_dir),
+            TOR_KEYSTORE_DIR,
+            &mut files,
+        )
+        .map_err(io_err)?;
+        Ok(self.lock().export_backup(&password, files, now)?)
+    }
+
+    pub fn last_backup_at(&self) -> Result<Option<i64>> {
+        Ok(self.lock().last_backup_at()?)
+    }
+
+    /// Odnawia sesję szyfrowania z kontaktem (np. gdy wiadomości przestały dochodzić).
+    pub fn renew_session(&self, id: i64, now: i64) -> Result<()> {
+        Ok(self.lock().renew_session(id, now)?)
     }
 
     pub fn profile(&self) -> Result<Profile> {
@@ -481,8 +602,8 @@ impl PromethCore {
             .collect())
     }
 
-    pub fn frame_sent(&self, outbox_id: i64) -> Result<()> {
-        Ok(self.lock().frame_sent(outbox_id)?)
+    pub fn frame_sent(&self, outbox_id: i64, now: i64) -> Result<()> {
+        Ok(self.lock().frame_sent(outbox_id, now)?)
     }
 
     pub fn frame_failed(&self, outbox_id: i64, now: i64) -> Result<()> {
@@ -628,7 +749,7 @@ mod tests {
                 a.receive_frame(f.bytes, 0).unwrap(),
                 Event::ContactAdded { .. }
             ));
-            b.frame_sent(f.outbox_id).unwrap();
+            b.frame_sent(f.outbox_id, 0).unwrap();
         }
         let mid = b.send_text(a_id, "hej".into(), None, 1).unwrap();
         assert_eq!(mid.len(), 32);
@@ -637,6 +758,41 @@ mod tests {
             PromethCore::open(dir.join("a.db").display().to_string(), vec![9; 32]),
             Err(CoreError::WrongDatabaseKey)
         ));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backup_carries_onion_key_files() {
+        let dir = std::env::temp_dir().join(format!("prometh-ffi-bak-{}", std::process::id()));
+        let tor = dir.join("tor-state");
+        std::fs::create_dir_all(tor.join("keystore/hss/prometh")).unwrap();
+        std::fs::write(tor.join("keystore/hss/prometh/ks_hs_id.key"), b"sekret").unwrap();
+        std::fs::write(tor.join("state.json"), b"nie do kopii").unwrap();
+
+        let a = PromethCore::open(dir.join("a.db").display().to_string(), vec![1; 32]).unwrap();
+        a.set_profile("Ania".into(), "a.onion".into()).unwrap();
+        let pass = "długie-hasło-kopii".to_string();
+        let backup = a
+            .export_backup(pass.clone(), tor.display().to_string(), 5)
+            .unwrap();
+
+        let tor2 = dir.join("tor-state-2");
+        let b = PromethCore::restore(
+            dir.join("b.db").display().to_string(),
+            vec![2; 32],
+            backup,
+            pass,
+            tor2.display().to_string(),
+            6,
+        )
+        .unwrap();
+        assert_eq!(b.profile().unwrap().name, "Ania");
+        assert_eq!(b.last_backup_at().unwrap(), Some(5));
+        assert_eq!(
+            std::fs::read(tor2.join("keystore/hss/prometh/ks_hs_id.key")).unwrap(),
+            b"sekret"
+        );
+        assert!(!tor2.join("state.json").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

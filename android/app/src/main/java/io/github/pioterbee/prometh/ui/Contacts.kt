@@ -47,6 +47,11 @@ import io.github.pioterbee.prometh.core.MessageStatus
 fun ContactsScreen(nav: Navigator) {
     val revision = AppState.revision
     val contacts = remember(revision) { runCatching { core.contacts() }.getOrDefault(emptyList()) }
+    // Przypomnienie o kopii, gdy ostatnia ma ponad 30 dni (US-6.3).
+    val needsBackup = remember(revision) {
+        contacts.isNotEmpty() && runCatching { core.lastBackupAt() }.getOrNull()
+            .let { it == null || now() - it > 30L * 24 * 60 * 60 * 1000 }
+    }
 
     Scaffold(
         topBar = {
@@ -86,6 +91,20 @@ fun ContactsScreen(nav: Navigator) {
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+                if (needsBackup) {
+                    item {
+                        Text(
+                            "Nie masz aktualnej kopii zapasowej. Bez niej utrata telefonu oznacza utratę " +
+                                "rozmów. Dotknij, aby ją zrobić.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.secondaryContainer)
+                                .clickable { nav.push(Screen.Backup) }
+                                .padding(16.dp),
+                        )
+                    }
+                }
                 items(contacts, key = { it.id }) { c ->
                     ContactRow(c, revision) { nav.push(Screen.Chat(c.id)) }
                     HorizontalDivider()
@@ -109,7 +128,10 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
         ContactState.PENDING_APPROVAL -> "Prośba o kontakt — dotknij, aby odpowiedzieć"
         ContactState.AWAITING_ACCEPTANCE -> "Czeka na połączenie z kontaktem"
         ContactState.BLOCKED -> "Zablokowany"
-        ContactState.ACTIVE -> last?.let { (if (it.outgoing) "Ty: " else "") + it.text } ?: "Brak wiadomości"
+        ContactState.ACTIVE -> when {
+            c.renewingSession -> "Odnawianie szyfrowania…"
+            else -> last?.let { (if (it.outgoing) "Ty: " else "") + it.text } ?: "Brak wiadomości"
+        }
     }
 
     Row(

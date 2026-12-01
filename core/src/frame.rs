@@ -1,11 +1,14 @@
 //! Ramka przesyłana między telefonami.
 //!
-//! Ramka niesie jedną zaszyfrowaną wiadomość Olm. Jest dopełniana do jednego
-//! ze stałych rozmiarów (1, 4 lub 16 KiB), żeby długość nie zdradzała treści.
+//! Ramka niesie jedną zaszyfrowaną wiadomość Olm albo podpisaną wiadomość
+//! kontrolną (odnawianie sesji). Jest dopełniana do jednego ze stałych
+//! rozmiarów (1, 4 lub 16 KiB), żeby długość nie zdradzała treści.
 //!
 //! ```text
 //! "PM" | wersja u8 | typ u8 | klucz curve25519 nadawcy [32] | dł. ładunku u32 | ładunek | zera
 //! ```
+//!
+//! Typ: 0 = Olm pre-key, 1 = Olm zwykła, 0x10 = kontrolna.
 //!
 //! Klucz nadawcy jest jawny w ramce, żeby odbiorca wiedział, której sesji
 //! użyć (i mógł odrzucić zablokowany kontakt bez odszyfrowywania). Przez Tor
@@ -19,6 +22,7 @@ use crate::error::{Error, Result};
 const MAGIC: &[u8; 2] = b"PM";
 const VERSION: u8 = 1;
 const HEADER_LEN: usize = 2 + 1 + 1 + 32 + 4;
+const CONTROL_TYPE: u8 = 0x10;
 
 /// Dozwolone rozmiary ramek w bajtach.
 pub const FRAME_SIZES: [usize; 3] = [1024, 4096, 16384];
@@ -26,17 +30,42 @@ pub const FRAME_SIZES: [usize; 3] = [1024, 4096, 16384];
 /// Największy ładunek, który mieści się w ramce.
 pub const MAX_PAYLOAD: usize = FRAME_SIZES[2] - HEADER_LEN;
 
+/// Zawartość ramki.
+#[derive(Debug, Clone)]
+pub enum Payload {
+    /// Wiadomość zaszyfrowana w sesji Olm.
+    Olm(OlmMessage),
+    /// Podpisana wiadomość kontrolna (zakodowane [`crate::protocol::Control`]).
+    Control(Vec<u8>),
+}
+
 /// Zdekodowana ramka.
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub sender: Curve25519PublicKey,
-    pub message: OlmMessage,
+    pub payload: Payload,
 }
 
 impl Frame {
+    pub fn olm(sender: Curve25519PublicKey, message: OlmMessage) -> Self {
+        Frame {
+            sender,
+            payload: Payload::Olm(message),
+        }
+    }
+
     /// Koduje ramkę do bajtów z dopełnieniem.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let (message_type, payload) = self.message.to_parts();
+        let (message_type, payload) = match &self.payload {
+            Payload::Olm(m) => {
+                let (t, p) = m.to_parts();
+                (
+                    u8::try_from(t).map_err(|_| Error::InvalidFrame("zły typ"))?,
+                    p,
+                )
+            }
+            Payload::Control(c) => (CONTROL_TYPE, c.clone()),
+        };
         if payload.len() > MAX_PAYLOAD {
             return Err(Error::InvalidFrame("ładunek za duży"));
         }
@@ -49,7 +78,7 @@ impl Frame {
         let mut out = Vec::with_capacity(size);
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
-        out.push(u8::try_from(message_type).map_err(|_| Error::InvalidFrame("zły typ"))?);
+        out.push(message_type);
         out.extend_from_slice(self.sender.as_bytes());
         out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         out.extend_from_slice(&payload);
@@ -68,7 +97,7 @@ impl Frame {
         if bytes[2] != VERSION {
             return Err(Error::InvalidFrame("nieobsługiwana wersja ramki"));
         }
-        let message_type = bytes[3] as usize;
+        let message_type = bytes[3];
         let sender = Curve25519PublicKey::from_bytes(bytes[4..36].try_into().expect("32 bajty"));
         let len = u32::from_be_bytes(bytes[36..40].try_into().expect("4 bajty")) as usize;
         let end = HEADER_LEN
@@ -79,8 +108,14 @@ impl Frame {
         if bytes[end..].iter().any(|&b| b != 0) {
             return Err(Error::InvalidFrame("niezerowe dopełnienie"));
         }
-        let message = OlmMessage::from_parts(message_type, payload)
-            .map_err(|_| Error::InvalidFrame("uszkodzona wiadomość Olm"))?;
-        Ok(Frame { sender, message })
+        let payload = if message_type == CONTROL_TYPE {
+            Payload::Control(payload.to_vec())
+        } else {
+            Payload::Olm(
+                OlmMessage::from_parts(message_type as usize, payload)
+                    .map_err(|_| Error::InvalidFrame("uszkodzona wiadomość Olm"))?,
+            )
+        };
+        Ok(Frame { sender, payload })
     }
 }
