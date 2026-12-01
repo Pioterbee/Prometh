@@ -43,6 +43,8 @@ jobs:
       - name: Instalacja cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Kompilacja (arm64-v8a, armeabi-v7a, x86_64)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
-        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --release -p prometh-core
+        run: |
+          # NDK jest preinstalowany na maszynach GitHuba; ścieżkę podaje zmienna runnera.
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          echo "NDK: $ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --release -p prometh-core
