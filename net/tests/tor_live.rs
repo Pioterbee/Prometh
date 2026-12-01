@@ -2,6 +2,7 @@
 //! parują się i wymieniają wiadomość. Wymaga internetu i trwa kilka minut,
 //! więc jest wyłączony domyślnie — w CI: `cargo test -p prometh-net -- --ignored`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,32 +10,43 @@ use prometh_core::{ContactState, Event, InviteKind, MessageStatus, Prometh, QR_I
 use prometh_net::{now_ms, Listener, NetPhase, NetStatus, SharedCore, TorNetwork};
 use tempfile::TempDir;
 
-struct Log(&'static str);
+struct Log {
+    name: &'static str,
+    /// Czy usługa choć raz zgłosiła gotowość (stan może potem chwilowo się zmieniać).
+    online: AtomicBool,
+}
 
 impl Listener for Log {
     fn on_event(&self, e: Event) {
-        eprintln!("[{}] zdarzenie: {e:?}", self.0);
+        eprintln!("[{}] zdarzenie: {e:?}", self.name);
     }
     fn on_status(&self, s: NetStatus) {
+        if s.phase == NetPhase::Online {
+            self.online.store(true, Ordering::SeqCst);
+        }
         eprintln!(
             "[{}] status: {:?} {}% {}",
-            self.0, s.phase, s.bootstrap_percent, s.detail
+            self.name, s.phase, s.bootstrap_percent, s.detail
         );
     }
 }
 
-fn node(name: &'static str, dir: &TempDir) -> (SharedCore, Arc<TorNetwork>) {
+fn node(name: &'static str, dir: &TempDir) -> (SharedCore, Arc<TorNetwork>, Arc<Log>) {
     let mut p = Prometh::open(dir.path().join("p.db"), &[7; 32]).unwrap();
     p.set_profile(name, "oczekuje-na-tor.onion").unwrap();
     let core: SharedCore = Arc::new(Mutex::new(p));
+    let log = Arc::new(Log {
+        name,
+        online: AtomicBool::new(false),
+    });
     let net = TorNetwork::start(
         core.clone(),
         dir.path().join("tor-state"),
         dir.path().join("tor-cache"),
-        Arc::new(Log(name)),
+        log.clone(),
     )
     .unwrap();
-    (core, net)
+    (core, net, log)
 }
 
 fn wait_until(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
@@ -50,15 +62,13 @@ fn wait_until(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
 #[ignore = "wymaga dostępu do sieci Tor"]
 fn two_nodes_talk_over_real_tor() {
     let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-    let (a, net_a) = node("Ania", &da);
-    let (b, net_b) = node("Bartek", &db);
+    let (a, net_a, log_a) = node("Ania", &da);
+    let (b, net_b, log_b) = node("Bartek", &db);
 
     let limit = Duration::from_secs(600);
-    wait_until("Ania online", limit, || {
-        net_a.status().phase == NetPhase::Online
-    });
+    wait_until("Ania online", limit, || log_a.online.load(Ordering::SeqCst));
     wait_until("Bartek online", limit, || {
-        net_b.status().phase == NetPhase::Online
+        log_b.online.load(Ordering::SeqCst)
     });
     let onion_a = net_a.status().onion.unwrap();
     assert!(
