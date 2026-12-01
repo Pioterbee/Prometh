@@ -1,0 +1,1126 @@
+//! Główny obiekt rdzenia: [`Prometh`].
+//!
+//! Rdzeń nie wykonuje żadnych operacji sieciowych. Warstwa transportu
+//! (Tor, Bluetooth) pobiera ramki przez [`Prometh::due_frames`], wysyła je
+//! i zgłasza wynik, a odebrane bajty przekazuje do [`Prometh::receive_frame`].
+//! Czas jest zawsze podawany z zewnątrz (`now`, ms od epoki), co ułatwia testy.
+//!
+//! Każda zmiana stanu kryptograficznego (konto, sesja) jest zapisywana w tej
+//! samej transakcji co skutki wiadomości, żeby awaria w połowie nie
+//! rozsynchronizowała ratchetu z historią.
+
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig, SessionPickle};
+use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
+use zeroize::Zeroizing;
+
+use crate::error::{Error, Result};
+use crate::frame::Frame;
+use crate::invite::{Invite, InviteKind};
+use crate::protocol::{hello_signed_message, Body, Envelope, MessageId};
+use crate::safety;
+use crate::store;
+use crate::types::*;
+
+/// Rdzeń komunikatora dla jednego użytkownika (jednej bazy).
+pub struct Prometh {
+    conn: Connection,
+    account: Account,
+    pickle_key: Zeroizing<[u8; 32]>,
+}
+
+fn session_config() -> SessionConfig {
+    SessionConfig::version_1()
+}
+
+pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b)?;
+    Ok(b)
+}
+
+fn validate_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    let chars = name.chars().count();
+    if chars == 0 || chars > MAX_NAME_CHARS {
+        return Err(Error::InvalidMessage("nazwa musi mieć od 1 do 40 znaków"));
+    }
+    Ok(name.to_owned())
+}
+
+fn backoff_ms(attempts: i64) -> i64 {
+    let idx = (attempts.max(1) - 1) as usize;
+    RETRY_DELAYS_MS[idx.min(RETRY_DELAYS_MS.len() - 1)]
+}
+
+impl Prometh {
+    // ------------------------------------------------------------------
+    // Otwieranie i profil
+    // ------------------------------------------------------------------
+
+    /// Otwiera bazę (tworzy ją przy pierwszym uruchomieniu) i wczytuje
+    /// tożsamość. Przy pierwszym uruchomieniu generuje nowe klucze (US-1.1).
+    ///
+    /// `db_key` to 32 losowe bajty chronione przez Android Keystore /
+    /// iOS Keychain. Zły klucz daje [`Error::WrongDatabaseKey`].
+    pub fn open(path: impl AsRef<Path>, db_key: &[u8; 32]) -> Result<Self> {
+        let conn = store::open(path.as_ref(), db_key)?;
+
+        // Pickle konta i sesji szyfrujemy dodatkowo kluczem wyprowadzonym
+        // z klucza bazy (obrona w głąb).
+        let mut h = Sha256::new();
+        h.update(b"prometh-pickle-key-v1");
+        h.update(db_key);
+        let pickle_key = Zeroizing::new(<[u8; 32]>::from(h.finalize()));
+
+        let stored: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'account'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+
+        let account = match stored {
+            Some(p) => Account::from_pickle(AccountPickle::from_encrypted(&p, &pickle_key)?),
+            None => {
+                let account = Account::new();
+                let p = account.pickle().encrypt(&pickle_key);
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('account', ?1)",
+                    params![p],
+                )?;
+                account
+            }
+        };
+
+        Ok(Prometh {
+            conn,
+            account,
+            pickle_key,
+        })
+    }
+
+    /// Ustawia nazwę wyświetlaną (US-1.2) i adres `.onion` (nadany przez Tor).
+    pub fn set_profile(&mut self, name: &str, onion: &str) -> Result<()> {
+        let name = validate_name(name)?;
+        if onion.is_empty() || onion.len() > 128 {
+            return Err(Error::InvalidMessage("nieprawidłowy adres onion"));
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('name', ?1)",
+            params![name],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('onion', ?1)",
+            params![onion],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Własny profil. Nazwa i adres są puste, dopóki nie wywołano [`Self::set_profile`].
+    pub fn profile(&self) -> Result<Profile> {
+        Ok(Profile {
+            name: self.meta_text("name")?.unwrap_or_default(),
+            onion: self.meta_text("onion")?.unwrap_or_default(),
+            ed25519: self.account.ed25519_key().to_base64(),
+            curve25519: self.account.curve25519_key().to_base64(),
+        })
+    }
+
+    /// Czy wysyłać i pokazywać potwierdzenia przeczytania (US-3.3). Domyślnie tak.
+    pub fn set_read_receipts(&mut self, enabled: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('read_receipts', ?1)",
+            params![if enabled { "1" } else { "0" }],
+        )?;
+        Ok(())
+    }
+
+    pub fn read_receipts(&self) -> Result<bool> {
+        Ok(self.meta_text("read_receipts")?.as_deref() != Some("0"))
+    }
+
+    fn meta_text(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Przywraca konto z bazy (po odrzuceniu ramki, która zmieniła je w pamięci).
+    fn reload_account(&mut self) -> Result<()> {
+        let p: String =
+            self.conn
+                .query_row("SELECT value FROM meta WHERE key = 'account'", [], |r| {
+                    r.get(0)
+                })?;
+        self.account = Account::from_pickle(AccountPickle::from_encrypted(&p, &self.pickle_key)?);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Zaproszenia
+    // ------------------------------------------------------------------
+
+    /// Tworzy zaproszenie: kod QR (US-2.1) albo link (US-2.2).
+    /// Zwraca tekst do zakodowania w QR lub do udostępnienia jako link.
+    pub fn create_invite(&mut self, kind: InviteKind, ttl_ms: i64, now: i64) -> Result<String> {
+        if ttl_ms <= 0 || ttl_ms > MAX_INVITE_TTL_MS {
+            return Err(Error::InvalidInvite("czas ważności poza zakresem"));
+        }
+        let profile = self.profile()?;
+        if profile.name.is_empty() || profile.onion.is_empty() {
+            return Err(Error::InvalidContactState("najpierw ustaw profil"));
+        }
+
+        let one_time_key = *self
+            .account
+            .generate_one_time_keys(1)
+            .created
+            .first()
+            .ok_or_else(|| Error::Crypto("nie wygenerowano klucza".into()))?;
+        self.account.mark_keys_as_published();
+
+        let invite = Invite {
+            kind,
+            ed25519: self.account.ed25519_key(),
+            curve25519: self.account.curve25519_key(),
+            one_time_key,
+            secret: random_bytes()?,
+            expires_at_ms: now + ttl_ms,
+            onion: profile.onion,
+            name: profile.name,
+        };
+        let text = invite.encode(|m| self.account.sign(m))?;
+
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM invites WHERE expires_at < ?1", params![now])?;
+        tx.execute(
+            "INSERT INTO invites (secret, one_time_key, kind, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                &invite.secret[..],
+                &one_time_key.as_bytes()[..],
+                i64::from(invite.kind.to_u8()),
+                now,
+                invite.expires_at_ms
+            ],
+        )?;
+        let p = self.account.pickle().encrypt(&self.pickle_key);
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'account'",
+            params![p],
+        )?;
+        tx.commit()?;
+        Ok(text)
+    }
+
+    /// Przyjmuje cudze zaproszenie (zeskanowany QR lub kliknięty link):
+    /// tworzy sesję, dodaje kontakt i kolejkuje powitanie.
+    pub fn accept_invite(&mut self, text: &str, now: i64) -> Result<ContactId> {
+        let mut invite = Invite::decode(text)?;
+        invite.name =
+            validate_name(&invite.name).map_err(|_| Error::InvalidInvite("nieprawidłowa nazwa"))?;
+        if invite.onion.is_empty() {
+            return Err(Error::InvalidInvite("brak adresu onion"));
+        }
+        if invite.expires_at_ms < now {
+            return Err(Error::InviteExpired);
+        }
+        if invite.curve25519 == self.account.curve25519_key() {
+            return Err(Error::OwnInvite);
+        }
+        if self.contact_id_by_key(&invite.curve25519)?.is_some() {
+            return Err(Error::ContactExists);
+        }
+        let profile = self.profile()?;
+        if profile.name.is_empty() || profile.onion.is_empty() {
+            return Err(Error::InvalidContactState("najpierw ustaw profil"));
+        }
+
+        let mut session = self.account.create_outbound_session(
+            session_config(),
+            invite.curve25519,
+            invite.one_time_key,
+        )?;
+
+        let my_curve = self.account.curve25519_key().to_bytes();
+        let my_ed = *self.account.ed25519_key().as_bytes();
+        let signature = self.account.sign(hello_signed_message(
+            &my_curve,
+            &my_ed,
+            &profile.onion,
+            &invite.secret,
+        ));
+        let hello = Envelope::new(Body::Hello {
+            ed25519: my_ed,
+            signature: signature.to_bytes().to_vec(),
+            onion: profile.onion,
+            name: profile.name,
+            invite_secret: invite.secret,
+        });
+        let frame = self.seal(&mut session, &hello)?;
+
+        // Kod QR zeskanowany osobiście = klucze sprawdzone na miejscu.
+        let verified = invite.kind == InviteKind::Qr;
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                &invite.curve25519.as_bytes()[..],
+                &invite.ed25519.as_bytes()[..],
+                invite.onion,
+                invite.name,
+                ContactState::AwaitingAcceptance.to_i64(),
+                verified,
+                now
+            ],
+        )?;
+        let contact_id = tx.last_insert_rowid();
+        Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
+        // Powitanie wychodzi od razu, nawet przed akceptacją.
+        Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
+        tx.commit()?;
+        Ok(contact_id)
+    }
+
+    // ------------------------------------------------------------------
+    // Kontakty
+    // ------------------------------------------------------------------
+
+    fn contact_id_by_key(&self, key: &Curve25519PublicKey) -> Result<Option<ContactId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM contacts WHERE curve25519 = ?1",
+                params![&key.as_bytes()[..]],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn row_to_contact(r: &rusqlite::Row) -> rusqlite::Result<Contact> {
+        Ok(Contact {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            local_name: r.get(2)?,
+            onion: r.get(3)?,
+            state: ContactState::from_i64(r.get(4)?),
+            verified: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    }
+
+    const CONTACT_COLUMNS: &'static str =
+        "id, name, local_name, onion, state, verified, created_at";
+
+    /// Wszystkie kontakty, alfabetycznie.
+    pub fn contacts(&self) -> Result<Vec<Contact>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM contacts ORDER BY coalesce(local_name, name) COLLATE NOCASE",
+            Self::CONTACT_COLUMNS
+        ))?;
+        let rows = stmt.query_map([], Self::row_to_contact)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn contact(&self, id: ContactId) -> Result<Contact> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM contacts WHERE id = ?1",
+                    Self::CONTACT_COLUMNS
+                ),
+                params![id],
+                Self::row_to_contact,
+            )
+            .optional()?
+            .ok_or(Error::ContactNotFound)
+    }
+
+    fn contact_keys(&self, id: ContactId) -> Result<(Ed25519PublicKey, Curve25519PublicKey)> {
+        let (ed, curve): (Vec<u8>, Vec<u8>) = self
+            .conn
+            .query_row(
+                "SELECT ed25519, curve25519 FROM contacts WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::ContactNotFound)?;
+        let ed: [u8; 32] = ed.try_into().map_err(|_| Error::Encoding("klucz".into()))?;
+        let curve: [u8; 32] = curve
+            .try_into()
+            .map_err(|_| Error::Encoding("klucz".into()))?;
+        Ok((
+            Ed25519PublicKey::from_slice(&ed).map_err(|e| Error::Crypto(e.to_string()))?,
+            Curve25519PublicKey::from_bytes(curve),
+        ))
+    }
+
+    /// Numer bezpieczeństwa do porównania z kontaktem (US-2.3).
+    pub fn safety_number(&self, id: ContactId) -> Result<String> {
+        let (ed, curve) = self.contact_keys(id)?;
+        let my_ed = self.account.ed25519_key();
+        let my_curve = self.account.curve25519_key();
+        Ok(safety::safety_number((&my_ed, &my_curve), (&ed, &curve)))
+    }
+
+    /// Oznacza kontakt jako zweryfikowany po porównaniu numeru (US-2.3).
+    pub fn mark_verified(&mut self, id: ContactId) -> Result<()> {
+        self.update_contact("UPDATE contacts SET verified = 1 WHERE id = ?1", id)
+    }
+
+    /// Nadaje lokalną nazwę kontaktu albo ją usuwa (`None`) (US-2.6).
+    pub fn rename_contact(&mut self, id: ContactId, local_name: Option<&str>) -> Result<()> {
+        let local_name = local_name.map(validate_name).transpose()?;
+        let n = self.conn.execute(
+            "UPDATE contacts SET local_name = ?1 WHERE id = ?2",
+            params![local_name, id],
+        )?;
+        if n == 0 {
+            return Err(Error::ContactNotFound);
+        }
+        Ok(())
+    }
+
+    fn update_contact(&mut self, sql: &str, id: ContactId) -> Result<()> {
+        if self.conn.execute(sql, params![id])? == 0 {
+            return Err(Error::ContactNotFound);
+        }
+        Ok(())
+    }
+
+    /// Akceptuje prośbę o kontakt z linku (US-2.4).
+    pub fn approve_contact(&mut self, id: ContactId, now: i64) -> Result<()> {
+        if self.contact(id)?.state != ContactState::PendingApproval {
+            return Err(Error::InvalidContactState(
+                "kontakt nie czeka na akceptację",
+            ));
+        }
+        let mut session = self.load_session(id)?;
+        let frame = self.seal(&mut session, &Envelope::new(Body::Accept))?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE contacts SET state = ?1 WHERE id = ?2",
+            params![ContactState::Active.to_i64(), id],
+        )?;
+        Self::save_session(&tx, &self.pickle_key, id, &session)?;
+        Self::enqueue(&tx, id, None, &frame, now, false)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Odrzuca prośbę o kontakt. Nadawca nie dostaje żadnej informacji (US-2.4).
+    pub fn reject_contact(&mut self, id: ContactId) -> Result<()> {
+        if self.contact(id)?.state != ContactState::PendingApproval {
+            return Err(Error::InvalidContactState(
+                "kontakt nie czeka na akceptację",
+            ));
+        }
+        self.update_contact("DELETE FROM contacts WHERE id = ?1", id)
+    }
+
+    /// Blokuje kontakt: jego ramki są odrzucane bez odszyfrowania (US-7.3).
+    pub fn block_contact(&mut self, id: ContactId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE contacts SET state = ?1 WHERE id = ?2",
+            params![ContactState::Blocked.to_i64(), id],
+        )?;
+        if n == 0 {
+            return Err(Error::ContactNotFound);
+        }
+        tx.execute(
+            "UPDATE outbox SET held = 1 WHERE contact_id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Zdejmuje blokadę.
+    pub fn unblock_contact(&mut self, id: ContactId, now: i64) -> Result<()> {
+        if self.contact(id)?.state != ContactState::Blocked {
+            return Err(Error::InvalidContactState("kontakt nie jest zablokowany"));
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE contacts SET state = ?1 WHERE id = ?2",
+            params![ContactState::Active.to_i64(), id],
+        )?;
+        tx.execute(
+            "UPDATE outbox SET held = 0, next_attempt_at = ?1 WHERE contact_id = ?2",
+            params![now, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Usuwa kontakt i sesję szyfrowania. Historia jest usuwana razem z nim,
+    /// chyba że `keep_history` — wtedy kontakt zostaje jako zablokowany
+    /// archiwum bez sesji (US-2.6).
+    pub fn delete_contact(&mut self, id: ContactId, keep_history: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if keep_history {
+            let n = tx.execute(
+                "UPDATE contacts SET state = ?1 WHERE id = ?2",
+                params![ContactState::Blocked.to_i64(), id],
+            )?;
+            if n == 0 {
+                return Err(Error::ContactNotFound);
+            }
+            tx.execute("DELETE FROM sessions WHERE contact_id = ?1", params![id])?;
+            tx.execute("DELETE FROM outbox WHERE contact_id = ?1", params![id])?;
+        } else if tx.execute("DELETE FROM contacts WHERE id = ?1", params![id])? == 0 {
+            return Err(Error::ContactNotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Sesje i szyfrowanie
+    // ------------------------------------------------------------------
+
+    fn load_session(&self, contact_id: ContactId) -> Result<Session> {
+        let p: String = self
+            .conn
+            .query_row(
+                "SELECT pickle FROM sessions WHERE contact_id = ?1",
+                params![contact_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::InvalidContactState("brak sesji z tym kontaktem"))?;
+        Ok(Session::from_pickle(SessionPickle::from_encrypted(
+            &p,
+            &self.pickle_key,
+        )?))
+    }
+
+    fn save_session(
+        tx: &Transaction,
+        pickle_key: &[u8; 32],
+        contact_id: ContactId,
+        session: &Session,
+    ) -> Result<()> {
+        let p = session.pickle().encrypt(pickle_key);
+        tx.execute(
+            "INSERT OR REPLACE INTO sessions (contact_id, pickle) VALUES (?1, ?2)",
+            params![contact_id, p],
+        )?;
+        Ok(())
+    }
+
+    /// Szyfruje kopertę i zwraca gotową ramkę.
+    fn seal(&self, session: &mut Session, envelope: &Envelope) -> Result<Vec<u8>> {
+        let message = session.encrypt(envelope.to_bytes()?)?;
+        Frame {
+            sender: self.account.curve25519_key(),
+            message,
+        }
+        .encode()
+    }
+
+    fn enqueue(
+        tx: &Transaction,
+        contact_id: ContactId,
+        message_id: Option<&MessageId>,
+        frame: &[u8],
+        now: i64,
+        held: bool,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO outbox (contact_id, message_id, frame, created_at, next_attempt_at, held)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            params![contact_id, message_id.map(|m| &m[..]), frame, now, held],
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Wysyłanie
+    // ------------------------------------------------------------------
+
+    /// Szyfruje wiadomość i dodaje ją do kolejki wysyłki (US-3.1, US-4.1).
+    /// Gdy kontakt jeszcze nas nie zaakceptował, wiadomość czeka w kolejce.
+    pub fn send_text(
+        &mut self,
+        contact_id: ContactId,
+        text: &str,
+        reply_to: Option<MessageId>,
+        now: i64,
+    ) -> Result<MessageId> {
+        if text.trim().is_empty() {
+            return Err(Error::InvalidMessage("pusta wiadomość"));
+        }
+        if text.chars().count() > MAX_TEXT_CHARS || text.len() > MAX_TEXT_BYTES {
+            return Err(Error::InvalidMessage("wiadomość jest za długa"));
+        }
+        let held = match self.contact(contact_id)?.state {
+            ContactState::Active => false,
+            ContactState::AwaitingAcceptance => true,
+            ContactState::PendingApproval => {
+                return Err(Error::InvalidContactState("najpierw zaakceptuj kontakt"))
+            }
+            ContactState::Blocked => {
+                return Err(Error::InvalidContactState("kontakt jest zablokowany"))
+            }
+        };
+
+        let id: MessageId = random_bytes()?;
+        let mut session = self.load_session(contact_id)?;
+        let frame = self.seal(
+            &mut session,
+            &Envelope::new(Body::Text {
+                id,
+                sent_at: now,
+                text: text.to_owned(),
+                reply_to,
+            }),
+        )?;
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO messages (id, contact_id, outgoing, body, sent_at, status, reply_to)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)",
+            params![
+                &id[..],
+                contact_id,
+                text,
+                now,
+                MessageStatus::Pending.to_i64(),
+                reply_to.as_ref().map(|r| &r[..])
+            ],
+        )?;
+        Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
+        Self::enqueue(&tx, contact_id, Some(&id), &frame, now, held)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Oznacza przychodzące wiadomości jako przeczytane i — jeśli włączone —
+    /// wysyła potwierdzenie przeczytania (US-3.3).
+    pub fn mark_read(&mut self, contact_id: ContactId, ids: &[MessageId], now: i64) -> Result<()> {
+        let send_receipt =
+            self.read_receipts()? && self.contact(contact_id)?.state == ContactState::Active;
+        let mut session = if send_receipt {
+            Some(self.load_session(contact_id)?)
+        } else {
+            None
+        };
+        let mut changed = Vec::new();
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            let n = tx.execute(
+                "UPDATE messages SET status = ?1
+                 WHERE id = ?2 AND contact_id = ?3 AND outgoing = 0 AND status != ?1",
+                params![MessageStatus::Read.to_i64(), &id[..], contact_id],
+            )?;
+            if n > 0 {
+                changed.push(*id);
+            }
+        }
+        if let (Some(session), false) = (session.as_mut(), changed.is_empty()) {
+            let message =
+                session.encrypt(Envelope::new(Body::Read { ids: changed }).to_bytes()?)?;
+            let frame = Frame {
+                sender: self.account.curve25519_key(),
+                message,
+            }
+            .encode()?;
+            Self::save_session(&tx, &self.pickle_key, contact_id, session)?;
+            Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ponawia wiadomość oznaczoną jako nieudana (US-4.1).
+    pub fn retry_failed(&mut self, message_id: &MessageId, now: i64) -> Result<()> {
+        let (contact_id, text, reply_to, status): (ContactId, String, Option<Vec<u8>>, i64) = self
+            .conn
+            .query_row(
+                "SELECT contact_id, body, reply_to, status FROM messages
+                 WHERE id = ?1 AND outgoing = 1",
+                params![&message_id[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(Error::MessageNotFound)?;
+        if MessageStatus::from_i64(status) != MessageStatus::Failed {
+            return Err(Error::InvalidMessage(
+                "wiadomość nie jest oznaczona jako nieudana",
+            ));
+        }
+        let held = self.contact(contact_id)?.state != ContactState::Active;
+        let reply_to = reply_to.and_then(|r| <MessageId>::try_from(r.as_slice()).ok());
+
+        let mut session = self.load_session(contact_id)?;
+        let frame = self.seal(
+            &mut session,
+            &Envelope::new(Body::Text {
+                id: *message_id,
+                sent_at: now,
+                text,
+                reply_to,
+            }),
+        )?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE messages SET status = ?1, sent_at = ?2 WHERE id = ?3",
+            params![MessageStatus::Pending.to_i64(), now, &message_id[..]],
+        )?;
+        Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
+        Self::enqueue(&tx, contact_id, Some(message_id), &frame, now, held)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Kolejka wysyłki — interfejs dla warstwy transportu
+    // ------------------------------------------------------------------
+
+    /// Ramki gotowe do wysłania teraz, w kolejności nadania.
+    /// Najpierw oznacza jako nieudane wiadomości starsze niż 30 dni.
+    pub fn due_frames(&mut self, now: i64) -> Result<Vec<OutgoingFrame>> {
+        self.expire_outbox(now)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT o.id, o.contact_id, c.onion, o.frame FROM outbox o
+             JOIN contacts c ON c.id = o.contact_id
+             WHERE o.held = 0 AND o.next_attempt_at <= ?1
+             ORDER BY o.id",
+        )?;
+        let rows = stmt.query_map(params![now], |r| {
+            Ok(OutgoingFrame {
+                outbox_id: r.get(0)?,
+                contact_id: r.get(1)?,
+                onion: r.get(2)?,
+                bytes: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn expire_outbox(&mut self, now: i64) -> Result<()> {
+        let cutoff = now - OUTBOX_EXPIRY_MS;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE messages SET status = ?1 WHERE id IN
+             (SELECT message_id FROM outbox WHERE created_at < ?2 AND message_id IS NOT NULL)",
+            params![MessageStatus::Failed.to_i64(), cutoff],
+        )?;
+        tx.execute("DELETE FROM outbox WHERE created_at < ?1", params![cutoff])?;
+        tx.execute(
+            "DELETE FROM seen_frames WHERE seen_at < ?1",
+            params![now - 2 * OUTBOX_EXPIRY_MS],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Transport potwierdził, że druga strona odebrała ramkę.
+    pub fn frame_sent(&mut self, outbox_id: OutboxId) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM outbox WHERE id = ?1", params![outbox_id])?;
+        Ok(())
+    }
+
+    /// Nie udało się wysłać ramki — następna próba z rosnącym odstępem.
+    pub fn frame_failed(&mut self, outbox_id: OutboxId, now: i64) -> Result<()> {
+        let attempts: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT attempts FROM outbox WHERE id = ?1",
+                params![outbox_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(a) = attempts {
+            let a = a + 1;
+            self.conn.execute(
+                "UPDATE outbox SET attempts = ?1, next_attempt_at = ?2 WHERE id = ?3",
+                params![a, now + backoff_ms(a), outbox_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Kontakt pojawił się online — wysyłamy jego kolejkę od razu (US-4.1).
+    pub fn contact_online(&mut self, contact_id: ContactId, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET next_attempt_at = ?1 WHERE contact_id = ?2 AND held = 0",
+            params![now, contact_id],
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Odbiór
+    // ------------------------------------------------------------------
+
+    /// Przetwarza odebraną ramkę. Błędne lub obce ramki nie są błędem —
+    /// zwracają [`Event::Rejected`]. `Err` oznacza tylko problem z bazą.
+    pub fn receive_frame(&mut self, bytes: &[u8], now: i64) -> Result<Event> {
+        let hash: [u8; 32] = Sha256::digest(bytes).into();
+        let seen: bool = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM seen_frames WHERE hash = ?1",
+                params![&hash[..]],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if seen {
+            return Ok(Event::Duplicate);
+        }
+
+        let frame = match Frame::decode(bytes) {
+            Ok(f) => f,
+            Err(_) => return Ok(Event::Rejected(RejectReason::Malformed)),
+        };
+
+        match self.contact_id_by_key(&frame.sender)? {
+            Some(contact_id) => self.receive_from_contact(contact_id, frame, &hash, now),
+            None => self.receive_hello(frame, &hash, now),
+        }
+    }
+
+    fn mark_seen(tx: &Transaction, hash: &[u8; 32], now: i64) -> Result<()> {
+        tx.execute(
+            "INSERT OR IGNORE INTO seen_frames (hash, seen_at) VALUES (?1, ?2)",
+            params![&hash[..], now],
+        )?;
+        Ok(())
+    }
+
+    /// Pierwsza ramka od nieznanego nadawcy: musi być powitaniem z ważnym zaproszeniem.
+    fn receive_hello(&mut self, frame: Frame, hash: &[u8; 32], now: i64) -> Result<Event> {
+        let OlmMessage::PreKey(prekey) = &frame.message else {
+            return Ok(Event::Rejected(RejectReason::UnknownSender));
+        };
+        let created =
+            match self
+                .account
+                .create_inbound_session(session_config(), frame.sender, prekey)
+            {
+                Ok(c) => c,
+                Err(_) => {
+                    self.reload_account()?;
+                    return Ok(Event::Rejected(RejectReason::UnknownSender));
+                }
+            };
+
+        match self.accept_hello(&frame, prekey.one_time_key(), created, hash, now) {
+            Ok(event) => Ok(event),
+            Err(reason) => {
+                // Konto w pamięci straciło klucz jednorazowy — cofamy to.
+                self.reload_account()?;
+                Ok(Event::Rejected(reason))
+            }
+        }
+    }
+
+    fn accept_hello(
+        &mut self,
+        frame: &Frame,
+        one_time_key: Curve25519PublicKey,
+        created: vodozemac::olm::InboundCreationResult,
+        hash: &[u8; 32],
+        now: i64,
+    ) -> std::result::Result<Event, RejectReason> {
+        let db = |_e: Error| RejectReason::ProtocolViolation;
+        let envelope =
+            Envelope::from_bytes(&created.plaintext).map_err(|_| RejectReason::Malformed)?;
+        let Body::Hello {
+            ed25519,
+            signature,
+            onion,
+            name,
+            invite_secret,
+        } = envelope.body
+        else {
+            return Err(RejectReason::ProtocolViolation);
+        };
+
+        // Zaproszenie: musi istnieć, być nieużyte, ważne i pasować do klucza jednorazowego.
+        let invite: Option<(Vec<u8>, i64, i64, bool)> = self
+            .conn
+            .query_row(
+                "SELECT one_time_key, kind, expires_at, used FROM invites WHERE secret = ?1",
+                params![&invite_secret[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| db(e.into()))?;
+        let Some((otk, kind, expires_at, used)) = invite else {
+            return Err(RejectReason::BadHello);
+        };
+        if otk.as_slice() != one_time_key.as_bytes() {
+            return Err(RejectReason::BadHello);
+        }
+        if used || expires_at < now {
+            return Err(RejectReason::InviteExpired);
+        }
+        let kind = InviteKind::from_u8(kind as u8).ok_or(RejectReason::BadHello)?;
+
+        // Podpis wiąże klucz Ed25519 z kluczem Curve25519 z ramki.
+        let ed = Ed25519PublicKey::from_slice(&ed25519).map_err(|_| RejectReason::BadHello)?;
+        let sig = Ed25519Signature::from_slice(&signature).map_err(|_| RejectReason::BadHello)?;
+        ed.verify(
+            &hello_signed_message(&frame.sender.to_bytes(), &ed25519, &onion, &invite_secret),
+            &sig,
+        )
+        .map_err(|_| RejectReason::BadHello)?;
+        let name = validate_name(&name).map_err(|_| RejectReason::BadHello)?;
+        if onion.is_empty() || onion.len() > 128 {
+            return Err(RejectReason::BadHello);
+        }
+
+        let mut session = created.session;
+        let (state, verified) = match kind {
+            InviteKind::Qr => (ContactState::Active, true),
+            InviteKind::Link => (ContactState::PendingApproval, false),
+        };
+        // Kod QR: akceptujemy od razu i odsyłamy Accept.
+        let accept_frame = if kind == InviteKind::Qr {
+            Some(
+                self.seal(&mut session, &Envelope::new(Body::Accept))
+                    .map_err(db)?,
+            )
+        } else {
+            None
+        };
+
+        let pickle_key = self.pickle_key.clone();
+        let account_pickle = self.account.pickle().encrypt(&pickle_key);
+        let tx = self.conn.transaction().map_err(|e| db(e.into()))?;
+        let result = (|| -> Result<ContactId> {
+            tx.execute(
+                "UPDATE invites SET used = 1 WHERE secret = ?1",
+                params![&invite_secret[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    &frame.sender.as_bytes()[..],
+                    &ed25519[..],
+                    onion,
+                    name,
+                    state.to_i64(),
+                    verified,
+                    now
+                ],
+            )?;
+            let contact_id = tx.last_insert_rowid();
+            Self::save_session(&tx, &pickle_key, contact_id, &session)?;
+            tx.execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'account'",
+                params![account_pickle],
+            )?;
+            if let Some(f) = &accept_frame {
+                Self::enqueue(&tx, contact_id, None, f, now, false)?;
+            }
+            Self::mark_seen(&tx, hash, now)?;
+            Ok(contact_id)
+        })();
+        let contact_id = result.map_err(db)?;
+        tx.commit().map_err(|e| db(e.into()))?;
+
+        Ok(match kind {
+            InviteKind::Qr => Event::ContactAdded { contact_id },
+            InviteKind::Link => Event::ContactRequest { contact_id },
+        })
+    }
+
+    fn receive_from_contact(
+        &mut self,
+        contact_id: ContactId,
+        frame: Frame,
+        hash: &[u8; 32],
+        now: i64,
+    ) -> Result<Event> {
+        let contact = self.contact(contact_id)?;
+        if contact.state == ContactState::Blocked {
+            return Ok(Event::Rejected(RejectReason::Blocked));
+        }
+        let mut session = match self.load_session(contact_id) {
+            Ok(s) => s,
+            Err(_) => return Ok(Event::Rejected(RejectReason::ProtocolViolation)),
+        };
+        let plaintext = match session.decrypt(&frame.message) {
+            Ok(p) => p,
+            Err(_) => return Ok(Event::Rejected(RejectReason::DecryptionFailed)),
+        };
+        let envelope = match Envelope::from_bytes(&plaintext) {
+            Ok(e) => e,
+            Err(_) => return Ok(Event::Rejected(RejectReason::Malformed)),
+        };
+
+        let tx = self.conn.transaction()?;
+
+        // Kontakt może pisać dopiero po zaakceptowaniu nas, więc każda
+        // uwierzytelniona wiadomość od niego oznacza akceptację — także gdy
+        // `Accept` dotrze później niż pierwsza wiadomość.
+        let mut state = contact.state;
+        let implicit_accept = state == ContactState::AwaitingAcceptance
+            && !matches!(envelope.body, Body::Hello { .. });
+        if implicit_accept {
+            tx.execute(
+                "UPDATE contacts SET state = ?1 WHERE id = ?2",
+                params![ContactState::Active.to_i64(), contact_id],
+            )?;
+            tx.execute(
+                "UPDATE outbox SET held = 0, next_attempt_at = ?1 WHERE contact_id = ?2",
+                params![now, contact_id],
+            )?;
+            state = ContactState::Active;
+        }
+
+        let event = match envelope.body {
+            Body::Accept => {
+                if !implicit_accept {
+                    // Powtórzone lub nieoczekiwane Accept — bez skutków.
+                    Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
+                    Self::mark_seen(&tx, hash, now)?;
+                    tx.commit()?;
+                    return Ok(Event::Duplicate);
+                }
+                Event::ContactAccepted { contact_id }
+            }
+            Body::Text {
+                id,
+                sent_at,
+                text,
+                reply_to,
+            } => {
+                if state != ContactState::Active {
+                    return Ok(Event::Rejected(RejectReason::ProtocolViolation));
+                }
+                if text.chars().count() > MAX_TEXT_CHARS {
+                    return Ok(Event::Rejected(RejectReason::ProtocolViolation));
+                }
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO messages
+                     (id, contact_id, outgoing, body, sent_at, received_at, status, reply_to)
+                     VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        &id[..],
+                        contact_id,
+                        text,
+                        sent_at,
+                        now,
+                        MessageStatus::Delivered.to_i64(),
+                        reply_to.as_ref().map(|r| &r[..])
+                    ],
+                )?;
+                // Potwierdzenie dostarczenia — także dla duplikatu, bo nadawca
+                // mógł nie dostać poprzedniego.
+                let ack = session
+                    .encrypt(Envelope::new(Body::Delivered { ids: vec![id] }).to_bytes()?)?;
+                let ack = Frame {
+                    sender: self.account.curve25519_key(),
+                    message: ack,
+                }
+                .encode()?;
+                Self::enqueue(&tx, contact_id, None, &ack, now, false)?;
+                if inserted == 0 {
+                    Event::Duplicate
+                } else {
+                    Event::MessageReceived {
+                        contact_id,
+                        message_id: id,
+                    }
+                }
+            }
+            Body::Delivered { ids } => {
+                for id in &ids {
+                    tx.execute(
+                        "UPDATE messages SET status = ?1
+                         WHERE id = ?2 AND contact_id = ?3 AND outgoing = 1 AND status IN (?4, ?5)",
+                        params![
+                            MessageStatus::Delivered.to_i64(),
+                            &id[..],
+                            contact_id,
+                            MessageStatus::Pending.to_i64(),
+                            MessageStatus::Failed.to_i64()
+                        ],
+                    )?;
+                    // Dotarło — nie ma sensu ponawiać.
+                    tx.execute(
+                        "DELETE FROM outbox WHERE message_id = ?1 AND contact_id = ?2",
+                        params![&id[..], contact_id],
+                    )?;
+                }
+                Event::Delivered { contact_id, ids }
+            }
+            Body::Read { ids } => {
+                // Wyłączone potwierdzenia = nie pokazujemy też cudzych (US-3.3).
+                if Self::read_receipts_tx(&tx)? {
+                    for id in &ids {
+                        tx.execute(
+                            "UPDATE messages SET status = ?1
+                             WHERE id = ?2 AND contact_id = ?3 AND outgoing = 1",
+                            params![MessageStatus::Read.to_i64(), &id[..], contact_id],
+                        )?;
+                    }
+                }
+                Event::Read { contact_id, ids }
+            }
+            Body::Hello { .. } => return Ok(Event::Rejected(RejectReason::ProtocolViolation)),
+        };
+        Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
+        Self::mark_seen(&tx, hash, now)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    fn read_receipts_tx(tx: &Transaction) -> Result<bool> {
+        let v: Option<String> = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'read_receipts'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.as_deref() != Some("0"))
+    }
+
+    // ------------------------------------------------------------------
+    // Historia
+    // ------------------------------------------------------------------
+
+    /// Historia rozmowy w kolejności nadania (US-3.2, US-6.1).
+    pub fn messages(&self, contact_id: ContactId) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, contact_id, outgoing, body, sent_at, received_at, status, reply_to
+             FROM messages WHERE contact_id = ?1 ORDER BY sent_at, rowid",
+        )?;
+        let rows = stmt.query_map(params![contact_id], |r| {
+            let id: Vec<u8> = r.get(0)?;
+            let reply_to: Option<Vec<u8>> = r.get(7)?;
+            Ok(Message {
+                id: id.as_slice().try_into().unwrap_or_default(),
+                contact_id: r.get(1)?,
+                outgoing: r.get(2)?,
+                text: r.get(3)?,
+                sent_at: r.get(4)?,
+                received_at: r.get(5)?,
+                status: MessageStatus::from_i64(r.get(6)?),
+                reply_to: reply_to.and_then(|v| v.as_slice().try_into().ok()),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}

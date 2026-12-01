@@ -1,0 +1,202 @@
+//! Typy publiczne zwracane przez rdzeń.
+
+use crate::protocol::MessageId;
+
+/// Identyfikator kontaktu w lokalnej bazie.
+pub type ContactId = i64;
+
+/// Identyfikator wpisu w kolejce wysyłki.
+pub type OutboxId = i64;
+
+/// Czas życia kodu QR (US-2.1): 10 minut.
+pub const QR_INVITE_TTL_MS: i64 = 10 * 60 * 1000;
+/// Domyślny czas życia linku zaproszenia (US-2.2): 24 godziny.
+pub const LINK_INVITE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Najdłuższy dozwolony czas życia linku: 7 dni.
+pub const MAX_INVITE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Maksymalna długość nazwy profilu w znakach (US-1.2).
+pub const MAX_NAME_CHARS: usize = 40;
+/// Maksymalna długość wiadomości w znakach (US-3.1).
+pub const MAX_TEXT_CHARS: usize = 10_000;
+/// Maksymalna długość wiadomości w bajtach UTF-8 — musi zmieścić się w ramce 16 KiB.
+pub const MAX_TEXT_BYTES: usize = 15_000;
+
+/// Po tylu dniach niedostarczona wiadomość jest oznaczana jako nieudana (US-4.1).
+pub const OUTBOX_EXPIRY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Odstępy kolejnych ponowień wysyłki (US-4.1): 30 s, 2 min, 10 min, potem co 30 min.
+pub const RETRY_DELAYS_MS: [i64; 4] = [30_000, 120_000, 600_000, 1_800_000];
+
+/// Stan kontaktu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactState {
+    /// Przyjęliśmy zaproszenie; czekamy, aż druga strona nas zaakceptuje.
+    /// Wiadomości są szyfrowane i wstrzymane w kolejce.
+    AwaitingAcceptance,
+    /// Ktoś przyjął nasz link; czeka na naszą decyzję (US-2.4).
+    PendingApproval,
+    /// Kontakt aktywny.
+    Active,
+    /// Kontakt zablokowany (US-7.3).
+    Blocked,
+}
+
+impl ContactState {
+    pub(crate) fn to_i64(self) -> i64 {
+        match self {
+            ContactState::AwaitingAcceptance => 0,
+            ContactState::PendingApproval => 1,
+            ContactState::Active => 2,
+            ContactState::Blocked => 3,
+        }
+    }
+
+    pub(crate) fn from_i64(v: i64) -> Self {
+        match v {
+            0 => ContactState::AwaitingAcceptance,
+            1 => ContactState::PendingApproval,
+            2 => ContactState::Active,
+            _ => ContactState::Blocked,
+        }
+    }
+}
+
+/// Kontakt z lokalnej bazy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contact {
+    pub id: ContactId,
+    /// Nazwa ustawiona przez kontakt.
+    pub name: String,
+    /// Nazwa nadana lokalnie (widoczna tylko u nas, US-2.6).
+    pub local_name: Option<String>,
+    pub onion: String,
+    pub state: ContactState,
+    pub verified: bool,
+    pub created_at: i64,
+}
+
+impl Contact {
+    /// Nazwa do wyświetlenia: lokalna, jeśli ustawiona.
+    pub fn display_name(&self) -> &str {
+        self.local_name.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// Status wiadomości.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageStatus {
+    /// Wychodząca, jeszcze niepotwierdzona przez odbiorcę.
+    Pending,
+    /// Dostarczona (dla przychodzących: odebrana).
+    Delivered,
+    /// Przeczytana.
+    Read,
+    /// Niedostarczona w ciągu 30 dni.
+    Failed,
+}
+
+impl MessageStatus {
+    pub(crate) fn to_i64(self) -> i64 {
+        match self {
+            MessageStatus::Pending => 0,
+            MessageStatus::Delivered => 1,
+            MessageStatus::Read => 2,
+            MessageStatus::Failed => 3,
+        }
+    }
+
+    pub(crate) fn from_i64(v: i64) -> Self {
+        match v {
+            0 => MessageStatus::Pending,
+            1 => MessageStatus::Delivered,
+            2 => MessageStatus::Read,
+            _ => MessageStatus::Failed,
+        }
+    }
+}
+
+/// Wiadomość z historii rozmowy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: MessageId,
+    pub contact_id: ContactId,
+    pub outgoing: bool,
+    pub text: String,
+    /// Czas nadania (zegar nadawcy), ms od epoki.
+    pub sent_at: i64,
+    /// Czas odebrania (tylko przychodzące).
+    pub received_at: Option<i64>,
+    pub status: MessageStatus,
+    pub reply_to: Option<MessageId>,
+}
+
+/// Ramka do wysłania przez warstwę transportu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingFrame {
+    pub outbox_id: OutboxId,
+    pub contact_id: ContactId,
+    /// Adres `.onion` odbiorcy.
+    pub onion: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Dane własnego profilu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub onion: String,
+    /// Klucz Ed25519 (base64) — do wyświetlenia w ustawieniach.
+    pub ed25519: String,
+    /// Klucz Curve25519 (base64).
+    pub curve25519: String,
+}
+
+/// Powód odrzucenia ramki — logowany lokalnie bez treści (US-3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectReason {
+    /// Ramka nieczytelna.
+    Malformed,
+    /// Nadawca nie jest kontaktem i nie użył ważnego zaproszenia.
+    UnknownSender,
+    /// Nadawca jest zablokowany.
+    Blocked,
+    /// Nie udało się odszyfrować (zmieniona lub sfałszowana ramka).
+    DecryptionFailed,
+    /// Powitanie z błędnym podpisem albo sekretem.
+    BadHello,
+    /// Zaproszenie wygasło lub zostało już użyte.
+    InviteExpired,
+    /// Wiadomość niezgodna ze stanem kontaktu.
+    ProtocolViolation,
+}
+
+/// Wynik przetworzenia odebranej ramki.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Nowy kontakt z kodu QR — od razu aktywny i zweryfikowany.
+    ContactAdded { contact_id: ContactId },
+    /// Prośba o kontakt z linku — czeka na akceptację (US-2.4).
+    ContactRequest { contact_id: ContactId },
+    /// Druga strona zaakceptowała nas jako kontakt.
+    ContactAccepted { contact_id: ContactId },
+    /// Nowa wiadomość.
+    MessageReceived {
+        contact_id: ContactId,
+        message_id: MessageId,
+    },
+    /// Nasze wiadomości dotarły.
+    Delivered {
+        contact_id: ContactId,
+        ids: Vec<MessageId>,
+    },
+    /// Nasze wiadomości zostały przeczytane.
+    Read {
+        contact_id: ContactId,
+        ids: Vec<MessageId>,
+    },
+    /// Ta sama ramka lub wiadomość przyszła drugi raz — zignorowana.
+    Duplicate,
+    /// Ramka odrzucona.
+    Rejected(RejectReason),
+}
