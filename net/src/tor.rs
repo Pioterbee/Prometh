@@ -78,6 +78,10 @@ impl TorNetwork {
         cache_dir: PathBuf,
         listener: Arc<dyn Listener>,
     ) -> io::Result<Arc<Self>> {
+        // Arti używa rustls; wybieramy jawnie implementację kryptografii (ring),
+        // bo bez tego rustls nie wie, którego dostawcy użyć.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("prometh-net")
