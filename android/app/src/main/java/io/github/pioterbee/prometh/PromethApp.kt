@@ -22,29 +22,38 @@ const val PENDING_ONION = "oczekuje-na-tor.onion"
 class PromethApp : Application() {
 
     /** Rdzeń albo błąd jego otwarcia (np. utracony klucz Keystore). */
+    @Volatile
     var core: PromethCore? = null
         private set
     var startupError: Throwable? = null
         private set
+    @Volatile
     var network: Network? = null
         private set
 
     private val main = Handler(Looper.getMainLooper())
 
+    private val dbFile get() = File(noBackupFilesDir, "prometh.db")
+    private val torStateDir get() = File(noBackupFilesDir, "tor/state")
+    private val torCacheDir get() = File(cacheDir, "tor")
+
     override fun onCreate() {
         super.onCreate()
         instance = this
         Notifications.createChannels(this)
+        openCore()
+        ensureNetwork()
+    }
+
+    private fun openCore() {
         try {
             val key = DbKeyStore.getOrCreate(this)
-            val dbFile = File(noBackupFilesDir, "prometh.db")
             core = PromethCore.open(dbFile.absolutePath, key)
             key.fill(0)
+            startupError = null
         } catch (t: Throwable) {
             startupError = t
-            return
         }
-        ensureNetwork()
     }
 
     /** Uruchamia Tor, jeśli jeszcze nie działa. */
@@ -53,17 +62,97 @@ class PromethApp : Application() {
         val c = core ?: return
         if (network != null) return
         try {
-            val stateDir = File(noBackupFilesDir, "tor/state").apply { mkdirs() }
-            val cacheDir = File(cacheDir, "tor").apply { mkdirs() }
-            network = Network.start(c, stateDir.absolutePath, cacheDir.absolutePath, listener)
+            torStateDir.mkdirs()
+            torCacheDir.mkdirs()
+            network = Network.start(c, torStateDir.absolutePath, torCacheDir.absolutePath, listener)
         } catch (t: Throwable) {
             main.post { AppState.netError = t.message }
         }
     }
 
+    @Synchronized
+    private fun stopNetwork() {
+        network?.let {
+            it.stop()
+            it.close()
+        }
+        network = null
+        // Chwila na zamknięcie plików przez Tora.
+        Thread.sleep(500)
+    }
+
     /** Wyślij kolejkę od razu (np. po napisaniu wiadomości). */
     fun flush() {
         network?.flush()
+    }
+
+    /** Tworzy zaszyfrowaną kopię zapasową (US-6.3). Wywoływać poza wątkiem UI. */
+    fun exportBackup(password: String): ByteArray =
+        (core ?: error("Brak rdzenia")).exportBackup(password, torStateDir.absolutePath, System.currentTimeMillis())
+
+    /**
+     * Przywraca konto z kopii (US-6.4), zastępując bieżące (puste) konto.
+     * Najpierw przywraca do plików tymczasowych — przy złym haśle nic się nie zmienia.
+     * Wywoływać poza wątkiem UI (Argon2 + zapis bazy).
+     */
+    @Synchronized
+    fun restoreBackup(backup: ByteArray, password: String) {
+        val tmpDb = File(noBackupFilesDir, "prometh-restore.db")
+        val tmpTor = File(noBackupFilesDir, "tor-restore")
+        deleteDb(tmpDb)
+        tmpTor.deleteRecursively()
+        val key = DbKeyStore.getOrCreate(this)
+        try {
+            PromethCore.restore(
+                tmpDb.absolutePath, key, backup, password, tmpTor.absolutePath, System.currentTimeMillis(),
+            ).close()
+        } catch (t: Throwable) {
+            deleteDb(tmpDb)
+            tmpTor.deleteRecursively()
+            key.fill(0)
+            throw t
+        }
+        key.fill(0)
+
+        // Kopia poprawna — podmieniamy konto.
+        stopNetwork()
+        core?.close()
+        core = null
+        deleteDb(dbFile)
+        for (suffix in listOf("", "-wal", "-shm")) {
+            File(tmpDb.path + suffix).takeIf { it.exists() }?.renameTo(File(dbFile.path + suffix))
+        }
+        torStateDir.deleteRecursively()
+        torStateDir.parentFile?.mkdirs()
+        if (tmpTor.exists()) tmpTor.renameTo(torStateDir)
+        openCore()
+        ensureNetwork()
+        main.post { AppState.changed() }
+    }
+
+    /** Usuwa tożsamość, rozmowy i klucze z tego telefonu (US-7.4). */
+    @Synchronized
+    fun wipeEverything() {
+        stopNetwork()
+        core?.close()
+        core = null
+        deleteDb(dbFile)
+        File(noBackupFilesDir, "tor").deleteRecursively()
+        torCacheDir.deleteRecursively()
+        DbKeyStore.destroy(this)
+        Prefs.clear(this)
+        androidx.core.app.NotificationManagerCompat.from(this).cancelAll()
+        // Nowe, puste konto — aplikacja wraca do ekranu powitalnego.
+        openCore()
+        ensureNetwork()
+        main.post {
+            AppState.net = null
+            AppState.changed()
+        }
+    }
+
+    private fun deleteDb(f: File) {
+        for (suffix in listOf("", "-wal", "-shm", "-journal")) File(f.path + suffix).delete()
     }
 
     private val listener = object : NetListener {
@@ -92,6 +181,15 @@ class PromethApp : Application() {
                     c.messages(event.contactId).lastOrNull { it.id == event.messageId }?.text
                 }.getOrNull() ?: return
                 Notifications.message(this, event.contactId, contact.displayName, text)
+            }
+            is Event.ContactChangedDevice -> {
+                val contact = runCatching { c.contact(event.contactId) }.getOrNull() ?: return
+                Notifications.message(
+                    this,
+                    event.contactId,
+                    contact.displayName,
+                    "${contact.name} przeniósł(a) Prometh na nowy telefon. Połączenie zostało odnowione.",
+                )
             }
             is Event.ContactRequest -> {
                 val contact = runCatching { c.contact(event.contactId) }.getOrNull() ?: return
@@ -157,5 +255,9 @@ object Prefs {
 
     fun setAskedNotifications(context: Context) {
         prefs(context).edit().putBoolean(ASKED_NOTIFICATIONS, true).apply()
+    }
+
+    fun clear(context: Context) {
+        prefs(context).edit().clear().apply()
     }
 }

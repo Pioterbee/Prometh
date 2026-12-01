@@ -18,9 +18,11 @@ use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::frame::Frame;
+use crate::frame::{Frame, Payload};
 use crate::invite::{Invite, InviteKind};
-use crate::protocol::{hello_signed_message, Body, Envelope, MessageId};
+use crate::protocol::{
+    control_signed_message, hello_signed_message, Body, Control, ControlBody, Envelope, MessageId,
+};
 use crate::safety;
 use crate::store;
 use crate::types::*;
@@ -31,6 +33,9 @@ pub struct Prometh {
     account: Account,
     pickle_key: Zeroizing<[u8; 32]>,
 }
+
+/// Niedostarczona wiadomość do ponownego zaszyfrowania: id, treść, czas, odpowiedź na.
+type PendingRow = (Vec<u8>, String, i64, Option<Vec<u8>>);
 
 fn session_config() -> SessionConfig {
     SessionConfig::version_1()
@@ -67,7 +72,32 @@ impl Prometh {
     /// `db_key` to 32 losowe bajty chronione przez Android Keystore /
     /// iOS Keychain. Zły klucz daje [`Error::WrongDatabaseKey`].
     pub fn open(path: impl AsRef<Path>, db_key: &[u8; 32]) -> Result<Self> {
-        let conn = store::open(path.as_ref(), db_key)?;
+        Self::open_inner(path.as_ref(), db_key, None)
+    }
+
+    /// Tworzy nową bazę z istniejącą tożsamością (przywracanie kopii).
+    pub(crate) fn open_with_account(
+        path: &Path,
+        db_key: &[u8; 32],
+        account: Account,
+    ) -> Result<Self> {
+        Self::open_inner(path, db_key, Some(account))
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    pub(crate) fn account(&self) -> &Account {
+        &self.account
+    }
+
+    fn open_inner(path: &Path, db_key: &[u8; 32], with_account: Option<Account>) -> Result<Self> {
+        let conn = store::open(path, db_key)?;
 
         // Pickle konta i sesji szyfrujemy dodatkowo kluczem wyprowadzonym
         // z klucza bazy (obrona w głąb).
@@ -82,10 +112,15 @@ impl Prometh {
             })
             .optional()?;
 
-        let account = match stored {
-            Some(p) => Account::from_pickle(AccountPickle::from_encrypted(&p, &pickle_key)?),
-            None => {
-                let account = Account::new();
+        let account = match (stored, with_account) {
+            (Some(_), Some(_)) => {
+                return Err(Error::InvalidBackup("w tym miejscu jest już konto Prometh"))
+            }
+            (Some(p), None) => {
+                Account::from_pickle(AccountPickle::from_encrypted(&p, &pickle_key)?)
+            }
+            (None, restored) => {
+                let account = restored.unwrap_or_default();
                 let p = account.pickle().encrypt(&pickle_key);
                 conn.execute(
                     "INSERT INTO meta (key, value) VALUES ('account', ?1)",
@@ -329,11 +364,13 @@ impl Prometh {
             state: ContactState::from_i64(r.get(4)?),
             verified: r.get(5)?,
             created_at: r.get(6)?,
+            last_seen: r.get(7)?,
+            renewing_session: r.get(8)?,
         })
     }
 
     const CONTACT_COLUMNS: &'static str =
-        "id, name, local_name, onion, state, verified, created_at";
+        "id, name, local_name, onion, state, verified, created_at, last_seen, reset_nonce IS NOT NULL";
 
     /// Wszystkie kontakty, alfabetycznie.
     pub fn contacts(&self) -> Result<Vec<Contact>> {
@@ -537,11 +574,7 @@ impl Prometh {
     /// Szyfruje kopertę i zwraca gotową ramkę.
     fn seal(&self, session: &mut Session, envelope: &Envelope) -> Result<Vec<u8>> {
         let message = session.encrypt(envelope.to_bytes()?)?;
-        Frame {
-            sender: self.account.curve25519_key(),
-            message,
-        }
-        .encode()
+        Frame::olm(self.account.curve25519_key(), message).encode()
     }
 
     fn enqueue(
@@ -579,7 +612,26 @@ impl Prometh {
         if text.chars().count() > MAX_TEXT_CHARS || text.len() > MAX_TEXT_BYTES {
             return Err(Error::InvalidMessage("wiadomość jest za długa"));
         }
-        let held = match self.contact(contact_id)?.state {
+        let contact = self.contact(contact_id)?;
+        if contact.renewing_session && contact.state != ContactState::Blocked {
+            // Sesja jest odnawiana — zapisujemy wiadomość; zaszyfruje się
+            // i wyśle automatycznie, gdy nowa sesja będzie gotowa.
+            let id: MessageId = random_bytes()?;
+            self.conn.execute(
+                "INSERT INTO messages (id, contact_id, outgoing, body, sent_at, status, reply_to)
+                 VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)",
+                params![
+                    &id[..],
+                    contact_id,
+                    text,
+                    now,
+                    MessageStatus::Pending.to_i64(),
+                    reply_to.as_ref().map(|r| &r[..])
+                ],
+            )?;
+            return Ok(id);
+        }
+        let held = match contact.state {
             ContactState::Active => false,
             ContactState::AwaitingAcceptance => true,
             ContactState::PendingApproval => {
@@ -646,11 +698,7 @@ impl Prometh {
         if let (Some(session), false) = (session.as_mut(), changed.is_empty()) {
             let message =
                 session.encrypt(Envelope::new(Body::Read { ids: changed }).to_bytes()?)?;
-            let frame = Frame {
-                sender: self.account.curve25519_key(),
-                message,
-            }
-            .encode()?;
+            let frame = Frame::olm(self.account.curve25519_key(), message).encode()?;
             Self::save_session(&tx, &self.pickle_key, contact_id, session)?;
             Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
         }
@@ -742,9 +790,16 @@ impl Prometh {
     }
 
     /// Transport potwierdził, że druga strona odebrała ramkę.
-    pub fn frame_sent(&mut self, outbox_id: OutboxId) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM outbox WHERE id = ?1", params![outbox_id])?;
+    /// Udane połączenie = kontakt był osiągalny (US-4.2).
+    pub fn frame_sent(&mut self, outbox_id: OutboxId, now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE contacts SET last_seen = ?1
+             WHERE id = (SELECT contact_id FROM outbox WHERE id = ?2)",
+            params![now, outbox_id],
+        )?;
+        tx.execute("DELETE FROM outbox WHERE id = ?1", params![outbox_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -803,9 +858,15 @@ impl Prometh {
             Err(_) => return Ok(Event::Rejected(RejectReason::Malformed)),
         };
 
-        match self.contact_id_by_key(&frame.sender)? {
-            Some(contact_id) => self.receive_from_contact(contact_id, frame, &hash, now),
-            None => self.receive_hello(frame, &hash, now),
+        match (self.contact_id_by_key(&frame.sender)?, &frame.payload) {
+            (Some(contact_id), Payload::Control(c)) => {
+                let c = c.clone();
+                self.receive_control(contact_id, &c, &hash, now)
+            }
+            (Some(contact_id), Payload::Olm(_)) => {
+                self.receive_from_contact(contact_id, frame, &hash, now)
+            }
+            (None, _) => self.receive_hello(frame, &hash, now),
         }
     }
 
@@ -819,7 +880,7 @@ impl Prometh {
 
     /// Pierwsza ramka od nieznanego nadawcy: musi być powitaniem z ważnym zaproszeniem.
     fn receive_hello(&mut self, frame: Frame, hash: &[u8; 32], now: i64) -> Result<Event> {
-        let OlmMessage::PreKey(prekey) = &frame.message else {
+        let Payload::Olm(OlmMessage::PreKey(prekey)) = &frame.payload else {
             return Ok(Event::Rejected(RejectReason::UnknownSender));
         };
         let created =
@@ -968,27 +1029,83 @@ impl Prometh {
         if contact.state == ContactState::Blocked {
             return Ok(Event::Rejected(RejectReason::Blocked));
         }
-        let mut session = match self.load_session(contact_id) {
-            Ok(s) => s,
-            Err(_) => return Ok(Event::Rejected(RejectReason::ProtocolViolation)),
+        let Payload::Olm(message) = &frame.payload else {
+            return Ok(Event::Rejected(RejectReason::ProtocolViolation));
         };
-        let plaintext = match session.decrypt(&frame.message) {
-            Ok(p) => p,
-            Err(_) => return Ok(Event::Rejected(RejectReason::DecryptionFailed)),
+
+        // Najpierw obecna sesja. Jeśli nie pasuje, a to wiadomość pre-key od
+        // tego samego klucza tożsamości — kontakt założył nową sesję (np. po
+        // przeniesieniu na nowy telefon). 3DH w Olm uwierzytelnia ją kluczem
+        // tożsamości kontaktu, więc nikt inny nie może jej podrobić.
+        let existing = self.load_session(contact_id).ok();
+        let mut replaced = false;
+        let (mut session, plaintext) = match existing.map(|mut s| {
+            let r = s.decrypt(message);
+            (s, r)
+        }) {
+            Some((s, Ok(p))) => (s, p),
+            _ => {
+                let OlmMessage::PreKey(prekey) = message else {
+                    return Ok(Event::Rejected(RejectReason::DecryptionFailed));
+                };
+                match self
+                    .account
+                    .create_inbound_session(session_config(), frame.sender, prekey)
+                {
+                    Ok(created) => {
+                        replaced = true;
+                        (created.session, created.plaintext)
+                    }
+                    Err(_) => {
+                        self.reload_account()?;
+                        return Ok(Event::Rejected(RejectReason::DecryptionFailed));
+                    }
+                }
+            }
         };
         let envelope = match Envelope::from_bytes(&plaintext) {
             Ok(e) => e,
-            Err(_) => return Ok(Event::Rejected(RejectReason::Malformed)),
+            Err(_) => {
+                if replaced {
+                    self.reload_account()?;
+                }
+                return Ok(Event::Rejected(RejectReason::Malformed));
+            }
         };
 
+        let account_pickle = replaced.then(|| self.account.pickle().encrypt(&self.pickle_key));
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE contacts SET last_seen = ?1 WHERE id = ?2",
+            params![now, contact_id],
+        )?;
+        if let Some(p) = &account_pickle {
+            tx.execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'account'",
+                params![p],
+            )?;
+            // Nowa sesja: wcześniejsze ramki dla tego kontaktu są nie do odczytania
+            // — szyfrujemy oczekujące wiadomości od nowa.
+            tx.execute(
+                "UPDATE contacts SET reset_nonce = NULL WHERE id = ?1",
+                params![contact_id],
+            )?;
+            Self::requeue_pending(
+                &tx,
+                &self.pickle_key,
+                self.account.curve25519_key(),
+                contact_id,
+                &mut session,
+                now,
+            )?;
+        }
 
         // Kontakt może pisać dopiero po zaakceptowaniu nas, więc każda
         // uwierzytelniona wiadomość od niego oznacza akceptację — także gdy
         // `Accept` dotrze później niż pierwsza wiadomość.
         let mut state = contact.state;
         let implicit_accept = state == ContactState::AwaitingAcceptance
-            && !matches!(envelope.body, Body::Hello { .. });
+            && !matches!(envelope.body, Body::Hello { .. } | Body::Reset);
         if implicit_accept {
             tx.execute(
                 "UPDATE contacts SET state = ?1 WHERE id = ?2",
@@ -1018,10 +1135,11 @@ impl Prometh {
                 text,
                 reply_to,
             } => {
-                if state != ContactState::Active {
-                    return Ok(Event::Rejected(RejectReason::ProtocolViolation));
-                }
-                if text.chars().count() > MAX_TEXT_CHARS {
+                if state != ContactState::Active || text.chars().count() > MAX_TEXT_CHARS {
+                    drop(tx);
+                    if replaced {
+                        self.reload_account()?;
+                    }
                     return Ok(Event::Rejected(RejectReason::ProtocolViolation));
                 }
                 let inserted = tx.execute(
@@ -1042,11 +1160,7 @@ impl Prometh {
                 // mógł nie dostać poprzedniego.
                 let ack = session
                     .encrypt(Envelope::new(Body::Delivered { ids: vec![id] }).to_bytes()?)?;
-                let ack = Frame {
-                    sender: self.account.curve25519_key(),
-                    message: ack,
-                }
-                .encode()?;
+                let ack = Frame::olm(self.account.curve25519_key(), ack).encode()?;
                 Self::enqueue(&tx, contact_id, None, &ack, now, false)?;
                 if inserted == 0 {
                     Event::Duplicate
@@ -1091,12 +1205,240 @@ impl Prometh {
                 }
                 Event::Read { contact_id, ids }
             }
-            Body::Hello { .. } => return Ok(Event::Rejected(RejectReason::ProtocolViolation)),
+            Body::Reset => {
+                if replaced {
+                    Event::ContactChangedDevice { contact_id }
+                } else {
+                    Event::Duplicate
+                }
+            }
+            Body::Hello { .. } => {
+                if replaced {
+                    drop(tx);
+                    self.reload_account()?;
+                }
+                return Ok(Event::Rejected(RejectReason::ProtocolViolation));
+            }
         };
         Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
         Self::mark_seen(&tx, hash, now)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    // ------------------------------------------------------------------
+    // Odnawianie sesji (np. po przeniesieniu konta na nowy telefon)
+    // ------------------------------------------------------------------
+
+    /// Rozpoczyna odnawianie sesji z kontaktem: kasuje obecną sesję i wysyła
+    /// podpisaną prośbę o klucz jednorazowy. Używane po przywróceniu kopii
+    /// zapasowej, a także ręcznie, gdy wiadomości przestały się odszyfrowywać.
+    pub fn renew_session(&mut self, contact_id: ContactId, now: i64) -> Result<()> {
+        let contact = self.contact(contact_id)?;
+        if contact.state == ContactState::Blocked {
+            return Err(Error::InvalidContactState("kontakt jest zablokowany"));
+        }
+        let nonce: [u8; 16] = random_bytes()?;
+        let frame = self.control_frame(
+            contact_id,
+            &ControlBody::ResetRequest {
+                nonce,
+                sent_at: now,
+            },
+        )?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE contacts SET reset_nonce = ?1 WHERE id = ?2",
+            params![&nonce[..], contact_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sessions WHERE contact_id = ?1",
+            params![contact_id],
+        )?;
+        // Stare ramki i tak nie dałyby się odczytać — wiadomości wyślemy po odnowieniu.
+        tx.execute(
+            "DELETE FROM outbox WHERE contact_id = ?1",
+            params![contact_id],
+        )?;
+        Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Buduje podpisaną ramkę kontrolną do kontaktu.
+    fn control_frame(&self, contact_id: ContactId, body: &ControlBody) -> Result<Vec<u8>> {
+        let (_, their_curve) = self.contact_keys(contact_id)?;
+        let body = postcard::to_stdvec(body)?;
+        let me = self.account.curve25519_key().to_bytes();
+        let signature =
+            self.account
+                .sign(control_signed_message(&me, &their_curve.to_bytes(), &body));
+        let control = Control {
+            body,
+            signature: signature.to_bytes().to_vec(),
+        };
+        Frame {
+            sender: self.account.curve25519_key(),
+            payload: Payload::Control(postcard::to_stdvec(&control)?),
+        }
+        .encode()
+    }
+
+    fn receive_control(
+        &mut self,
+        contact_id: ContactId,
+        bytes: &[u8],
+        hash: &[u8; 32],
+        now: i64,
+    ) -> Result<Event> {
+        let contact = self.contact(contact_id)?;
+        if contact.state == ContactState::Blocked {
+            return Ok(Event::Rejected(RejectReason::Blocked));
+        }
+        let Ok(control) = postcard::from_bytes::<Control>(bytes) else {
+            return Ok(Event::Rejected(RejectReason::Malformed));
+        };
+        // Podpis kluczem Ed25519 kontaktu — tym samym, który znamy od początku.
+        let (their_ed, their_curve) = self.contact_keys(contact_id)?;
+        let me = self.account.curve25519_key().to_bytes();
+        let signed = control_signed_message(&their_curve.to_bytes(), &me, &control.body);
+        let valid = Ed25519Signature::from_slice(&control.signature)
+            .ok()
+            .is_some_and(|sig| their_ed.verify(&signed, &sig).is_ok());
+        if !valid {
+            return Ok(Event::Rejected(RejectReason::BadHello));
+        }
+        let Ok(body) = postcard::from_bytes::<ControlBody>(&control.body) else {
+            return Ok(Event::Rejected(RejectReason::Malformed));
+        };
+
+        match body {
+            ControlBody::ResetRequest { nonce, .. } => {
+                // Kontakt stracił sesję: dajemy mu nowy klucz jednorazowy.
+                let one_time_key = *self
+                    .account
+                    .generate_one_time_keys(1)
+                    .created
+                    .first()
+                    .ok_or_else(|| Error::Crypto("nie wygenerowano klucza".into()))?;
+                self.account.mark_keys_as_published();
+                let frame = self.control_frame(
+                    contact_id,
+                    &ControlBody::ResetOffer {
+                        nonce,
+                        one_time_key: one_time_key.to_bytes(),
+                    },
+                )?;
+                let p = self.account.pickle().encrypt(&self.pickle_key);
+                let tx = self.conn.transaction()?;
+                tx.execute(
+                    "UPDATE meta SET value = ?1 WHERE key = 'account'",
+                    params![p],
+                )?;
+                tx.execute(
+                    "UPDATE contacts SET last_seen = ?1 WHERE id = ?2",
+                    params![now, contact_id],
+                )?;
+                Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
+                Self::mark_seen(&tx, hash, now)?;
+                tx.commit()?;
+                Ok(Event::SessionRenewalRequested { contact_id })
+            }
+            ControlBody::ResetOffer {
+                nonce,
+                one_time_key,
+            } => {
+                let expected: Option<Vec<u8>> = self.conn.query_row(
+                    "SELECT reset_nonce FROM contacts WHERE id = ?1",
+                    params![contact_id],
+                    |r| r.get(0),
+                )?;
+                if expected.as_deref() != Some(&nonce[..]) {
+                    return Ok(Event::Rejected(RejectReason::ProtocolViolation));
+                }
+                let mut session = self.account.create_outbound_session(
+                    session_config(),
+                    their_curve,
+                    Curve25519PublicKey::from_bytes(one_time_key),
+                )?;
+                // Pierwsza wiadomość nowej sesji mówi kontaktowi o zmianie urządzenia.
+                let reset = self.seal(&mut session, &Envelope::new(Body::Reset))?;
+                let tx = self.conn.transaction()?;
+                tx.execute(
+                    "UPDATE contacts SET reset_nonce = NULL, last_seen = ?1 WHERE id = ?2",
+                    params![now, contact_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM outbox WHERE contact_id = ?1",
+                    params![contact_id],
+                )?;
+                Self::enqueue(&tx, contact_id, None, &reset, now, false)?;
+                Self::requeue_pending(
+                    &tx,
+                    &self.pickle_key,
+                    self.account.curve25519_key(),
+                    contact_id,
+                    &mut session,
+                    now,
+                )?;
+                Self::mark_seen(&tx, hash, now)?;
+                tx.commit()?;
+                Ok(Event::SessionRenewed { contact_id })
+            }
+        }
+    }
+
+    /// Po zmianie sesji: usuwa stare ramki kontaktu i szyfruje od nowa
+    /// wszystkie jeszcze niedostarczone wiadomości. Zapisuje sesję.
+    fn requeue_pending(
+        tx: &Transaction,
+        pickle_key: &[u8; 32],
+        me: Curve25519PublicKey,
+        contact_id: ContactId,
+        session: &mut Session,
+        now: i64,
+    ) -> Result<()> {
+        // Zachowujemy tylko świeżo dodaną ramkę Reset (jeśli jest) — resztę zastępujemy.
+        tx.execute(
+            "DELETE FROM outbox WHERE contact_id = ?1 AND message_id IS NOT NULL",
+            params![contact_id],
+        )?;
+        let pending: Vec<PendingRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, body, sent_at, reply_to FROM messages
+                 WHERE contact_id = ?1 AND outgoing = 1 AND status IN (?2, ?3)
+                 ORDER BY sent_at, rowid",
+            )?;
+            let rows = stmt.query_map(
+                params![
+                    contact_id,
+                    MessageStatus::Pending.to_i64(),
+                    MessageStatus::Failed.to_i64()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, text, sent_at, reply_to) in pending {
+            let Ok(id) = <MessageId>::try_from(id.as_slice()) else {
+                continue;
+            };
+            let reply_to = reply_to.and_then(|r| <MessageId>::try_from(r.as_slice()).ok());
+            let body = Envelope::new(Body::Text {
+                id,
+                sent_at,
+                text,
+                reply_to,
+            });
+            let frame = Frame::olm(me, session.encrypt(body.to_bytes()?)?).encode()?;
+            tx.execute(
+                "UPDATE messages SET status = ?1 WHERE id = ?2",
+                params![MessageStatus::Pending.to_i64(), &id[..]],
+            )?;
+            Self::enqueue(tx, contact_id, Some(&id), &frame, now, false)?;
+        }
+        Self::save_session(tx, pickle_key, contact_id, session)?;
+        Ok(())
     }
 
     fn read_receipts_tx(tx: &Transaction) -> Result<bool> {

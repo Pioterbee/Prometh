@@ -88,7 +88,10 @@ fn event_contact(e: &Event) -> Option<ContactId> {
         | Event::ContactAccepted { contact_id }
         | Event::MessageReceived { contact_id, .. }
         | Event::Delivered { contact_id, .. }
-        | Event::Read { contact_id, .. } => Some(*contact_id),
+        | Event::Read { contact_id, .. }
+        | Event::SessionRenewalRequested { contact_id }
+        | Event::SessionRenewed { contact_id }
+        | Event::ContactChangedDevice { contact_id } => Some(*contact_id),
         Event::Duplicate | Event::Rejected(_) => None,
     }
 }
@@ -200,7 +203,7 @@ impl Engine {
             .await;
             match acked {
                 Ok(Ok(true)) => {
-                    let _ = self.core().frame_sent(f.outbox_id);
+                    let _ = self.core().frame_sent(f.outbox_id, now_ms());
                 }
                 _ => return self.fail(&frames[i..]),
             }

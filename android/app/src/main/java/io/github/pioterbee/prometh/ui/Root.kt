@@ -36,6 +36,7 @@ sealed interface Screen {
     data object Contacts : Screen
     data object AddContact : Screen
     data object Settings : Screen
+    data object Backup : Screen
     data class Chat(val contactId: Long) : Screen
     data class ContactInfo(val contactId: Long) : Screen
 }
@@ -72,7 +73,9 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
         return
     }
     if (!hasProfile) {
-        ProfileSetupScreen()
+        var restoring by remember { mutableStateOf(false) }
+        if (restoring) RestoreScreen(onCancel = { restoring = false })
+        else ProfileSetupScreen(onRestore = { restoring = true })
         return
     }
 
@@ -101,6 +104,7 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
     when (val s = nav.current) {
         Screen.Contacts -> ContactsScreen(nav)
         Screen.AddContact -> AddContactScreen(nav)
+        Screen.Backup -> BackupScreen(nav)
         Screen.Settings -> SettingsScreen(nav, onShowOnboarding = {
             Prefs.setOnboardingDone(context, false)
             onboardingDone = false

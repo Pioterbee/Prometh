@@ -60,6 +60,14 @@ pub enum Error {
     #[error("błąd kodowania danych: {0}")]
     Encoding(String),
 
+    /// Kopia zapasowa jest uszkodzona, w złym formacie albo hasło jest za krótkie.
+    #[error("kopia zapasowa: {0}")]
+    InvalidBackup(&'static str),
+
+    /// Złe hasło kopii zapasowej (albo zmieniony plik).
+    #[error("złe hasło albo uszkodzona kopia")]
+    WrongBackupPassword,
+
     /// Brak dostępu do generatora liczb losowych systemu.
     #[error("brak dostępu do generatora liczb losowych")]
     Random,

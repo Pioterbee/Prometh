@@ -1,3 +1,9 @@
 [workspace]
 members = ["core", "net", "ffi"]
 resolver = "2"
+
+# Argon2 w buildach testowych bez optymalizacji jest bardzo wolny.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

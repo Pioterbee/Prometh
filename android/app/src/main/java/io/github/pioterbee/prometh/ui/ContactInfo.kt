@@ -143,6 +143,17 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Zablokuj") }
             }
+            if (contact.state == ContactState.ACTIVE && !contact.renewingSession) {
+                OutlinedButton(
+                    onClick = { mutate { core.renewSession(contactId, now()) }.onFailure { error = it.userMessage() } },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Odnów połączenie szyfrowane") }
+                Text(
+                    "Użyj, jeśli wiadomości od tej osoby przestały dochodzić.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("Usuń kontakt", color = MaterialTheme.colorScheme.error)
             }

@@ -55,7 +55,7 @@ fn deliver(from: &mut Phone, to: &mut Phone, now: i64) -> Vec<Event> {
         assert_eq!(f.onion, to.onion, "ramka zaadresowana do innego telefonu");
         assert!(FRAME_SIZES.contains(&f.bytes.len()));
         events.push(to.core.receive_frame(&f.bytes, now).unwrap());
-        from.core.frame_sent(f.outbox_id).unwrap();
+        from.core.frame_sent(f.outbox_id, now).unwrap();
     }
     events
 }

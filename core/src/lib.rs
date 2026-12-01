@@ -23,6 +23,7 @@
 //! # Ok(()) }
 //! ```
 
+mod backup;
 mod error;
 mod frame;
 mod invite;
@@ -32,6 +33,7 @@ mod safety;
 mod store;
 mod types;
 
+pub use backup::{is_safe_relative_path, BackupFile, MIN_BACKUP_PASSWORD_CHARS};
 pub use error::{Error, Result};
 pub use frame::{FRAME_SIZES, MAX_PAYLOAD};
 pub use invite::{Invite, InviteKind, INVITE_PREFIX};

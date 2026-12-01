@@ -52,11 +52,11 @@ class OnDeviceTest {
         val aInB = b.acceptInvite(qr, t)
         b.dueFrames(t).forEach { f ->
             assertTrue(a.receiveFrame(f.bytes, t) is Event.ContactAdded)
-            b.frameSent(f.outboxId)
+            b.frameSent(f.outboxId, t)
         }
         a.dueFrames(t).forEach { f ->
             assertTrue(b.receiveFrame(f.bytes, t) is Event.ContactAccepted)
-            a.frameSent(f.outboxId)
+            a.frameSent(f.outboxId, t)
         }
         assertEquals(ContactState.ACTIVE, b.contact(aInB).state)
 
@@ -64,14 +64,42 @@ class OnDeviceTest {
         b.dueFrames(t + 1).forEach { f ->
             val ev = a.receiveFrame(f.bytes, t + 1)
             assertTrue(ev is Event.MessageReceived)
-            b.frameSent(f.outboxId)
+            b.frameSent(f.outboxId, t + 1)
         }
         val bInA = a.contacts().single().id
         assertEquals("Cześć z telefonu", a.messages(bInA).single().text)
-        a.dueFrames(t + 2).forEach { f -> b.receiveFrame(f.bytes, t + 2); a.frameSent(f.outboxId) }
+        a.dueFrames(t + 2).forEach { f -> b.receiveFrame(f.bytes, t + 2); a.frameSent(f.outboxId, t + 2) }
         assertEquals(MessageStatus.DELIVERED, b.messages(aInB).single { it.id == id }.status)
         assertEquals(a.safetyNumber(bInA), b.safetyNumber(aInB))
 
+        a.close()
+        b.close()
+    }
+
+    @Test
+    fun backupAndRestoreOnDevice() {
+        val a = PromethCore.open(freshDb("bak-a"), ByteArray(32) { 4 })
+        a.setProfile("Ania", "a.onion")
+        val tor = File(context.cacheDir, "bak-tor").apply { deleteRecursively() }
+        File(tor, "keystore/hss/prometh").mkdirs()
+        File(tor, "keystore/hss/prometh/klucz").writeBytes(byteArrayOf(1, 2, 3))
+        val t = System.currentTimeMillis()
+        val started = System.nanoTime()
+        val backup = a.exportBackup("haslo-testowe-123", tor.path, t)
+        val kdfMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("Argon2 na urządzeniu trwał $kdfMs ms", kdfMs < 30_000)
+
+        val tor2 = File(context.cacheDir, "bak-tor2").apply { deleteRecursively() }
+        val b = PromethCore.restore(freshDb("bak-b"), ByteArray(32) { 5 }, backup, "haslo-testowe-123", tor2.path, t)
+        assertEquals("Ania", b.profile().name)
+        assertEquals(a.profile().ed25519, b.profile().ed25519)
+        assertArrayEquals(byteArrayOf(1, 2, 3), File(tor2, "keystore/hss/prometh/klucz").readBytes())
+        try {
+            PromethCore.restore(freshDb("bak-c"), ByteArray(32) { 6 }, backup, "zle-haslo-xxxxxx", tor2.path, t)
+            fail("Oczekiwano WrongBackupPassword")
+        } catch (e: CoreException.WrongBackupPassword) {
+            // OK
+        }
         a.close()
         b.close()
     }

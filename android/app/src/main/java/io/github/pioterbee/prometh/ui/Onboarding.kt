@@ -109,7 +109,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
 
 /** Ustawienie nazwy przy pierwszym uruchomieniu (US-1.1, US-1.2). */
 @Composable
-fun ProfileSetupScreen() {
+fun ProfileSetupScreen(onRestore: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val trimmed = name.trim()
@@ -150,6 +150,10 @@ fun ProfileSetupScreen() {
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Dalej") }
+            Spacer(Modifier.height(24.dp))
+            TextButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
+                Text("Mam kopię zapasową — przywróć konto")
+            }
         }
     }
 }

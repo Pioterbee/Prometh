@@ -11,7 +11,9 @@ import io.github.pioterbee.prometh.PENDING_ONION
 import io.github.pioterbee.prometh.core.NetworkPhase
 import io.github.pioterbee.prometh.core.NetworkStatus
 import io.github.pioterbee.prometh.PromethApp
+import io.github.pioterbee.prometh.core.Contact
 import io.github.pioterbee.prometh.core.CoreException
+import io.github.pioterbee.prometh.core.reachableWindowMs
 import io.github.pioterbee.prometh.core.PromethCore
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -48,6 +50,14 @@ fun networkLabel(status: NetworkStatus?): String = when (status?.phase) {
     NetworkPhase.STOPPED -> "Zatrzymano"
 }
 
+/** Dostępność kontaktu do wyświetlenia (US-4.2) albo null, jeśli nic nie wiemy. */
+fun availability(c: Contact): String? {
+    val seen = c.lastSeen ?: return null
+    return if (now() - seen <= reachableWindowMs()) "osiągalny" else "ostatnio osiągalny: ${formatTime(seen)}"
+}
+
+fun isReachable(c: Contact): Boolean = c.lastSeen?.let { now() - it <= reachableWindowMs() } ?: false
+
 /** Czy mamy już własny adres `.onion` (potrzebny do zaproszeń). */
 fun hasOnion(): Boolean = core.profile().onion.let { it.isNotEmpty() && it != PENDING_ONION }
 
@@ -59,6 +69,8 @@ fun Throwable.userMessage(): String = when (this) {
     is CoreException.OwnInvite -> "To Twoje własne zaproszenie."
     is CoreException.ContactExists -> "Ten kontakt jest już na Twojej liście."
     is CoreException.NotFound -> "Nie znaleziono."
+    is CoreException.WrongBackupPassword -> "Złe hasło albo uszkodzony plik kopii."
+    is CoreException.InvalidBackup -> "Kopia zapasowa: $reason"
     is CoreException.InvalidInput -> reason.substringAfter(": ").replaceFirstChar { it.uppercase() }
     is CoreException.Internal -> "Błąd wewnętrzny: $reason"
     else -> message ?: toString()
