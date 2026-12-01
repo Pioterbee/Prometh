@@ -8,3 +8,7 @@
 local.properties
 .gradle/
 build/
+
+# Android: artefakty generowane przez scripts/build-android-core.sh
+android/app/src/main/jniLibs/
+android/app/src/generated/
