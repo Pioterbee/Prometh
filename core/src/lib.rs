@@ -1,0 +1,48 @@
+//! # prometh-core
+//!
+//! Rdzeń komunikatora Prometh — wszystko, co nie zależy od platformy:
+//!
+//! - tożsamość użytkownika (konto Olm z kluczami Ed25519 i Curve25519),
+//! - zaproszenia do kontaktu (kod QR i link) oraz numer bezpieczeństwa,
+//! - szyfrowanie end-to-end protokołem Olm (Double Ratchet, biblioteka vodozemac),
+//! - format ramek z dopełnieniem do stałych rozmiarów,
+//! - zaszyfrowana baza SQLCipher z historią i kolejką wysyłki.
+//!
+//! Rdzeń nie wykonuje operacji sieciowych — robi to warstwa transportu
+//! aplikacji (Tor, Bluetooth), korzystając z [`Prometh::due_frames`],
+//! [`Prometh::frame_sent`], [`Prometh::frame_failed`] i [`Prometh::receive_frame`].
+//!
+//! ```no_run
+//! use prometh_core::{InviteKind, Prometh, QR_INVITE_TTL_MS};
+//! # fn main() -> prometh_core::Result<()> {
+//! let now = 1_700_000_000_000;
+//! let key = [7u8; 32]; // w aplikacji: losowy klucz z Android Keystore
+//! let mut me = Prometh::open("prometh.db", &key)?;
+//! me.set_profile("Ania", "abc...xyz.onion")?;
+//! let qr_text = me.create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now)?;
+//! # Ok(()) }
+//! ```
+
+mod error;
+mod frame;
+mod invite;
+mod messenger;
+mod protocol;
+mod safety;
+mod store;
+mod types;
+
+pub use error::{Error, Result};
+pub use frame::{FRAME_SIZES, MAX_PAYLOAD};
+pub use invite::{Invite, InviteKind, INVITE_PREFIX};
+pub use messenger::Prometh;
+pub use protocol::{MessageId, PROTOCOL_VERSION};
+pub use types::*;
+
+/// Szczegóły protokołu udostępnione testom i narzędziom (fuzzing, TS-3).
+#[doc(hidden)]
+pub mod internals {
+    pub use crate::frame::Frame;
+    pub use crate::protocol::{Body, Envelope};
+    pub use crate::safety::safety_number;
+}
