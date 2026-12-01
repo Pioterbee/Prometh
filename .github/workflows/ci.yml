@@ -64,9 +64,11 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           ./scripts/build-android-core.sh
       - uses: gradle/actions/setup-gradle@v4
-      - name: Budowanie APK
+      - name: Budowanie APK i testy JVM
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
+      - name: Rozmiary APK
+        run: ls -la android/app/build/outputs/apk/debug/
       - name: Włączenie KVM dla emulatora
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -104,9 +106,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          mv apk/*.apk prometh-testowa.apk
+          # Większość telefonów: arm64; starsze 32-bitowe: armv7.
+          mv apk/*arm64-v8a*.apk prometh-testowa.apk
+          mv apk/*armeabi-v7a*.apk prometh-testowa-armv7.apk
           gh release delete wersja-testowa --yes --cleanup-tag --repo "$REPO" || true
-          gh release create wersja-testowa prometh-testowa.apk \
+          gh release create wersja-testowa prometh-testowa.apk prometh-testowa-armv7.apk \
             --repo "$REPO" --prerelease --target "$GITHUB_SHA" \
             --title "Wersja testowa (build $GITHUB_RUN_NUMBER)" \
-            --notes "Automatyczny build z gałęzi main (commit ${GITHUB_SHA::7}). Wersja testowa — bez audytu bezpieczeństwa. Instalacja: pobierz plik APK na telefonie i otwórz go (wymaga zgody na instalację z nieznanych źródeł)."
+            --notes "Automatyczny build z gałęzi main (commit ${GITHUB_SHA::7}). Wersja testowa — bez audytu bezpieczeństwa. Instalacja: pobierz prometh-testowa.apk na telefonie i otwórz go (wymaga zgody na instalację z nieznanych źródeł). Plik -armv7 jest tylko dla starszych, 32-bitowych telefonów."

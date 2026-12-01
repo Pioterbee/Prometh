@@ -2,14 +2,15 @@ package io.github.pioterbee.prometh
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import io.github.pioterbee.prometh.ui.PromethRoot
 import io.github.pioterbee.prometh.ui.PromethTheme
 
-class MainActivity : ComponentActivity() {
+// FragmentActivity (podklasa ComponentActivity) — wymagana przez okno biometrii.
+class MainActivity : FragmentActivity() {
 
     /** Link zaproszenia, z którym otwarto aplikację (prometh://dodaj#...). */
     private val pendingInvite = mutableStateOf<String?>(null)
@@ -36,11 +37,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (AppLock.of(this).shouldLock(AppState.backgroundSince)) AppState.locked = true
         AppState.inForeground = true
         PromethApp.instance.flush()
     }
 
     override fun onStop() {
+        AppState.backgroundSince = System.currentTimeMillis()
         AppState.inForeground = false
         super.onStop()
     }

@@ -14,11 +14,8 @@ android {
         targetSdk = 35
         // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.4.0"
+        versionName = "0.5.0"
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -32,6 +29,23 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+    }
+
+    // Osobny APK dla każdej architektury — telefon pobiera tylko swój.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Biblioteki natywne skompresowane w APK (mniejszy plik do pobrania).
+            useLegacyPackaging = true
         }
     }
 
@@ -66,6 +80,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     // Most Kotlin ↔ Rust (UniFFI używa JNA)
     implementation("net.java.dev.jna:jna:5.15.0@aar")
@@ -73,6 +89,9 @@ dependencies {
     // Kody QR: generowanie i skanowanie
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
+    // Testy JVM (bez urządzenia)
+    testImplementation("junit:junit:4.13.2")
 
     // Testy na urządzeniu / emulatorze
     androidTestImplementation("androidx.test:runner:1.6.2")

@@ -7,3 +7,9 @@ resolver = "2"
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Wydanie: mniejsza biblioteka natywna w aplikacji (bez symboli, LTO).
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

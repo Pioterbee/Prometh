@@ -141,6 +141,7 @@ class PromethApp : Application() {
         torCacheDir.deleteRecursively()
         DbKeyStore.destroy(this)
         Prefs.clear(this)
+        AppLock.clear(this)
         androidx.core.app.NotificationManagerCompat.from(this).cancelAll()
         // Nowe, puste konto — aplikacja wraca do ekranu powitalnego.
         openCore()
@@ -229,6 +230,12 @@ object AppState {
 
     /** Czy aplikacja jest na ekranie. */
     var inForeground by mutableStateOf(false)
+
+    /** Czy pokazać ekran blokady (US-1.3). */
+    var locked by mutableStateOf(false)
+
+    /** Od kiedy aplikacja jest w tle (null = jeszcze nie była — zimny start). */
+    var backgroundSince: Long? = null
 
     /** Rozmowa do otwarcia po dotknięciu powiadomienia. */
     var pendingChatId by mutableStateOf<Long?>(null)

@@ -60,6 +60,11 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
         return
     }
 
+    if (AppState.locked) {
+        LockScreen()
+        return
+    }
+
     var onboardingDone by remember { mutableStateOf(Prefs.onboardingDone(context)) }
     // Odczyt licznika zmian — po ustawieniu profilu ekran się przełączy.
     val revision = AppState.revision
