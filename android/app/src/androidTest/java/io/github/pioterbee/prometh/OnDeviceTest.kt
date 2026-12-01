@@ -1,0 +1,102 @@
+package io.github.pioterbee.prometh
+
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.pioterbee.prometh.core.ContactState
+import io.github.pioterbee.prometh.core.CoreException
+import io.github.pioterbee.prometh.core.Event
+import io.github.pioterbee.prometh.core.InviteKind
+import io.github.pioterbee.prometh.core.MessageStatus
+import io.github.pioterbee.prometh.core.PromethCore
+import io.github.pioterbee.prometh.core.qrInviteTtlMs
+import java.io.File
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Testy na prawdziwym Androidzie (emulator w CI): ładowanie biblioteki Rust
+ * przez JNA, SQLCipher, Android Keystore i start aplikacji.
+ */
+@RunWith(AndroidJUnit4::class)
+class OnDeviceTest {
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun freshDb(name: String): String {
+        val f = File(context.cacheDir, "$name.db")
+        f.delete()
+        File(f.path + "-wal").delete()
+        File(f.path + "-shm").delete()
+        return f.absolutePath
+    }
+
+    @Test
+    fun twoCoresPairAndTalkOnDevice() {
+        val a = PromethCore.open(freshDb("a"), ByteArray(32) { 1 })
+        val b = PromethCore.open(freshDb("b"), ByteArray(32) { 2 })
+        a.setProfile("Ania", "a.onion")
+        b.setProfile("Bartek", "b.onion")
+
+        val t = System.currentTimeMillis()
+        val qr = a.createInvite(InviteKind.QR, qrInviteTtlMs(), t)
+        val aInB = b.acceptInvite(qr, t)
+        b.dueFrames(t).forEach { f ->
+            assertTrue(a.receiveFrame(f.bytes, t) is Event.ContactAdded)
+            b.frameSent(f.outboxId)
+        }
+        a.dueFrames(t).forEach { f ->
+            assertTrue(b.receiveFrame(f.bytes, t) is Event.ContactAccepted)
+            a.frameSent(f.outboxId)
+        }
+        assertEquals(ContactState.ACTIVE, b.contact(aInB).state)
+
+        val id = b.sendText(aInB, "Cześć z telefonu", null, t + 1)
+        b.dueFrames(t + 1).forEach { f ->
+            val ev = a.receiveFrame(f.bytes, t + 1)
+            assertTrue(ev is Event.MessageReceived)
+            b.frameSent(f.outboxId)
+        }
+        val bInA = a.contacts().single().id
+        assertEquals("Cześć z telefonu", a.messages(bInA).single().text)
+        a.dueFrames(t + 2).forEach { f -> b.receiveFrame(f.bytes, t + 2); a.frameSent(f.outboxId) }
+        assertEquals(MessageStatus.DELIVERED, b.messages(aInB).single { it.id == id }.status)
+        assertEquals(a.safetyNumber(bInA), b.safetyNumber(aInB))
+
+        a.close()
+        b.close()
+    }
+
+    @Test
+    fun wrongDatabaseKeyIsDetected() {
+        val path = freshDb("k")
+        PromethCore.open(path, ByteArray(32) { 5 }).close()
+        try {
+            PromethCore.open(path, ByteArray(32) { 6 })
+            fail("Oczekiwano WrongDatabaseKey")
+        } catch (e: CoreException.WrongDatabaseKey) {
+            // OK
+        }
+    }
+
+    @Test
+    fun keystoreReturnsTheSameDatabaseKey() {
+        val first = DbKeyStore.getOrCreate(context)
+        val second = DbKeyStore.getOrCreate(context)
+        assertEquals(32, first.size)
+        assertArrayEquals(first, second)
+    }
+
+    @Test
+    fun appStartsWithoutCrashing() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            assertTrue("Rdzeń powinien się otworzyć", PromethApp.instance.core != null)
+        }
+    }
+}
