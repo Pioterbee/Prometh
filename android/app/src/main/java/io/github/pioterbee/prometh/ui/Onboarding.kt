@@ -145,7 +145,7 @@ fun ProfileSetupScreen() {
             Button(
                 enabled = valid,
                 onClick = {
-                    mutate { core.setProfile(trimmed, PENDING_ONION) }
+                    mutate { core.setProfile(trimmed, core.profile().onion.ifEmpty { PENDING_ONION }) }
                         .onFailure { error = it.userMessage() }
                 },
                 modifier = Modifier.fillMaxWidth(),

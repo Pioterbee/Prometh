@@ -1,6 +1,10 @@
 package io.github.pioterbee.prometh.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -74,6 +78,25 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
 
     val nav = remember { Navigator() }
     BackHandler(enabled = nav.stack.size > 1) { nav.back() }
+
+    // Dotknięte powiadomienie o wiadomości → otwórz rozmowę.
+    val pendingChat = AppState.pendingChatId
+    LaunchedEffect(pendingChat) {
+        if (pendingChat != null) {
+            AppState.pendingChatId = null
+            nav.stack.removeAll { it !is Screen.Contacts }
+            nav.push(Screen.Chat(pendingChat))
+        }
+    }
+
+    // Zgoda na powiadomienia (Android 13+) — pytamy raz, po założeniu profilu.
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !Prefs.askedNotifications(context)) {
+            Prefs.setAskedNotifications(context)
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     when (val s = nav.current) {
         Screen.Contacts -> ContactsScreen(nav)

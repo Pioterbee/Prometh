@@ -16,5 +16,6 @@ path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
 prometh-core = { path = "../core" }
+prometh-net = { path = "../net" }
 uniffi = { version = "0.33", features = ["cli"] }
 thiserror = "2"

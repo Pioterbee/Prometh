@@ -17,7 +17,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingInvite.value = inviteFrom(intent)
+        handle(intent)
+        if (PromethApp.instance.core != null) NetworkService.start(this)
         setContent {
             PromethTheme {
                 PromethRoot(
@@ -30,11 +31,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        inviteFrom(intent)?.let { pendingInvite.value = it }
+        handle(intent)
     }
 
-    private fun inviteFrom(intent: Intent?): String? {
-        if (intent?.action != Intent.ACTION_VIEW) return null
-        return intent.dataString?.takeIf { it.startsWith("prometh://dodaj") }
+    override fun onStart() {
+        super.onStart()
+        AppState.inForeground = true
+        PromethApp.instance.flush()
+    }
+
+    override fun onStop() {
+        AppState.inForeground = false
+        super.onStop()
+    }
+
+    private fun handle(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            intent.dataString?.takeIf { it.startsWith("prometh://dodaj") }?.let { pendingInvite.value = it }
+        }
+        val contactId = intent.getLongExtra(Notifications.EXTRA_CONTACT_ID, -1)
+        if (contactId >= 0) AppState.pendingChatId = contactId
     }
 }

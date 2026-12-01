@@ -1,0 +1,271 @@
+//! Transport przez sieć Tor (Arti): własna usługa `.onion` i łączenie z kontaktami.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use arti_client::config::TorClientConfigBuilder;
+use arti_client::{TorClient, TorClientConfig};
+use futures::StreamExt;
+use safelog::DisplayRedacted;
+use tor_cell::relaycell::msg::Connected;
+use tor_hsservice::config::OnionServiceConfigBuilder;
+use tor_hsservice::status::State as ServiceState;
+use tor_hsservice::{handle_rend_requests, HsNickname};
+use tor_proto::stream::IncomingStreamRequest;
+
+use crate::engine::{
+    BoxStream, ConnectFuture, Connector, Engine, Listener, NetPhase, NetStatus, SharedCore,
+};
+
+/// Wirtualny port usługi Prometh w adresie `.onion`.
+pub const SERVICE_PORT: u16 = 4242;
+/// Nazwa usługi w magazynie kluczy Arti (klucz usługi = stały adres `.onion`).
+const SERVICE_NICKNAME: &str = "prometh";
+/// Jak często przeglądać kolejkę, gdy nic się nie dzieje (US-4.1).
+const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
+
+type Client = TorClient<tor_rtcompat::PreferredRuntime>;
+
+struct TorConnector {
+    client: Arc<Client>,
+}
+
+impl Connector for TorConnector {
+    fn connect<'a>(&'a self, onion: &'a str) -> ConnectFuture<'a> {
+        Box::pin(async move {
+            let stream = self
+                .client
+                .connect((onion, SERVICE_PORT))
+                .await
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(Box::new(stream) as BoxStream)
+        })
+    }
+}
+
+/// Działający transport Tor. Zatrzymuje się przy [`TorNetwork::stop`] lub zwolnieniu.
+pub struct TorNetwork {
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    engine: Arc<Engine>,
+    status: Arc<Mutex<NetStatus>>,
+}
+
+struct Shared {
+    engine: Arc<Engine>,
+    listener: Arc<dyn Listener>,
+    status: Arc<Mutex<NetStatus>>,
+}
+
+impl Shared {
+    fn update(&self, f: impl FnOnce(&mut NetStatus)) {
+        let snapshot = {
+            let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut s);
+            s.clone()
+        };
+        self.listener.on_status(snapshot);
+    }
+}
+
+impl TorNetwork {
+    /// Uruchamia Tor w tle. `state_dir` przechowuje klucze i stan (musi przetrwać
+    /// restart — od niego zależy stały adres `.onion`), `cache_dir` — katalog sieci.
+    pub fn start(
+        core: SharedCore,
+        state_dir: PathBuf,
+        cache_dir: PathBuf,
+        listener: Arc<dyn Listener>,
+    ) -> io::Result<Arc<Self>> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("prometh-net")
+            .enable_all()
+            .build()?;
+        let engine = Engine::new(core, listener.clone());
+        let status = Arc::new(Mutex::new(NetStatus::new(NetPhase::Starting)));
+        let shared = Arc::new(Shared {
+            engine: engine.clone(),
+            listener,
+            status: status.clone(),
+        });
+        runtime.spawn(run(shared, state_dir, cache_dir));
+        Ok(Arc::new(TorNetwork {
+            runtime: Mutex::new(Some(runtime)),
+            engine,
+            status,
+        }))
+    }
+
+    pub fn status(&self) -> NetStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Wyślij kolejkę teraz (np. zaraz po napisaniu wiadomości).
+    pub fn flush(&self) {
+        self.engine.request_flush();
+    }
+
+    pub fn stop(&self) {
+        if let Some(rt) = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            rt.shutdown_background();
+        }
+        let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+        s.phase = NetPhase::Stopped;
+    }
+}
+
+impl Drop for TorNetwork {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+async fn run(shared: Arc<Shared>, state_dir: PathBuf, cache_dir: PathBuf) {
+    // Uruchamianie z ponawianiem: brak sieci przy starcie nie jest błędem trwałym.
+    let mut delay = Duration::from_secs(5);
+    loop {
+        match start_once(&shared, &state_dir, &cache_dir).await {
+            Ok(()) => return,
+            Err(e) => {
+                shared.update(|s| {
+                    s.phase = NetPhase::Offline;
+                    s.detail = e;
+                });
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(300));
+            }
+        }
+    }
+}
+
+fn config(state_dir: &PathBuf, cache_dir: &PathBuf) -> Result<TorClientConfig, String> {
+    let mut b = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
+    // Katalogi aplikacji na Androidzie są prywatne (piaskownica), ale ich
+    // uprawnienia nie zawsze spełniają uniksowe reguły Arti — ufamy piaskownicy.
+    b.storage().permissions().dangerously_trust_everyone();
+    b.build().map_err(|e| format!("konfiguracja Tor: {e}"))
+}
+
+async fn start_once(
+    shared: &Arc<Shared>,
+    state_dir: &PathBuf,
+    cache_dir: &PathBuf,
+) -> Result<(), String> {
+    shared.update(|s| {
+        s.phase = NetPhase::Bootstrapping;
+        s.detail = "Łączenie z siecią Tor".into();
+    });
+
+    let client = TorClient::builder()
+        .config(config(state_dir, cache_dir)?)
+        .create_unbootstrapped()
+        .map_err(|e| format!("Tor: {e}"))?;
+
+    // Postęp łączenia.
+    let progress = shared.clone();
+    let mut events = client.bootstrap_events();
+    tokio::spawn(async move {
+        while let Some(st) = events.next().await {
+            let pct = (st.as_frac() * 100.0).clamp(0.0, 100.0) as u8;
+            progress.update(|s| {
+                if s.phase == NetPhase::Bootstrapping {
+                    s.bootstrap_percent = pct;
+                }
+            });
+        }
+    });
+
+    client
+        .bootstrap()
+        .await
+        .map_err(|e| format!("nie udało się połączyć z siecią Tor: {e}"))?;
+
+    // Własna usługa .onion — adres wynika z klucza zapisanego w state_dir.
+    shared.update(|s| {
+        s.phase = NetPhase::Publishing;
+        s.bootstrap_percent = 100;
+        s.detail = "Publikowanie adresu .onion".into();
+    });
+    let nickname: HsNickname = SERVICE_NICKNAME.parse().map_err(|e| format!("{e}"))?;
+    let svc_config = OnionServiceConfigBuilder::default()
+        .nickname(nickname)
+        .build()
+        .map_err(|e| format!("konfiguracja usługi: {e}"))?;
+    let (service, rend_requests) = client
+        .launch_onion_service(svc_config)
+        .map_err(|e| format!("uruchomienie usługi onion: {e}"))?
+        .ok_or("usługa onion wyłączona w konfiguracji")?;
+
+    let onion = service
+        .onion_address()
+        .map(|id| id.display_unredacted().to_string())
+        .ok_or("brak adresu onion")?;
+    let _ = shared.engine.core().set_onion(&onion);
+    shared.update(|s| s.onion = Some(onion.clone()));
+
+    // Stan usługi → status aplikacji.
+    let watcher = shared.clone();
+    let svc = service.clone();
+    tokio::spawn(async move {
+        let mut events = svc.status_events();
+        while let Some(st) = events.next().await {
+            let (phase, detail) = match st.state() {
+                ServiceState::Running | ServiceState::DegradedReachable => {
+                    (NetPhase::Online, "Połączono".to_string())
+                }
+                ServiceState::Bootstrapping => (
+                    NetPhase::Publishing,
+                    "Publikowanie adresu .onion".to_string(),
+                ),
+                other => (NetPhase::Offline, format!("{other:?}")),
+            };
+            watcher.update(|s| {
+                s.phase = phase;
+                s.detail = detail;
+            });
+        }
+    });
+
+    // Połączenia przychodzące.
+    let engine = shared.engine.clone();
+    tokio::spawn(async move {
+        let _keep_service = service;
+        let mut requests = Box::pin(handle_rend_requests(rend_requests));
+        while let Some(req) = requests.next().await {
+            let accept = matches!(
+                req.request(),
+                IncomingStreamRequest::Begin(b) if b.port() == SERVICE_PORT
+            );
+            if !accept {
+                let _ = req.shutdown_circuit();
+                continue;
+            }
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                if let Ok(stream) = req.accept(Connected::new_empty()).await {
+                    let _ = engine.handle_incoming(stream).await;
+                }
+            });
+        }
+    });
+
+    // Wysyłka kolejki.
+    let connector: Arc<dyn Connector> = Arc::new(TorConnector { client });
+    tokio::spawn(
+        shared
+            .engine
+            .clone()
+            .run_flush_loop(connector, FLUSH_INTERVAL),
+    );
+    Ok(())
+}

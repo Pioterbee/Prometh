@@ -121,6 +121,19 @@ impl Prometh {
         Ok(())
     }
 
+    /// Ustawia tylko adres `.onion` — wywoływane przez transport, gdy usługa
+    /// Tor wystartuje (adres jest stały, wynika z klucza usługi).
+    pub fn set_onion(&mut self, onion: &str) -> Result<()> {
+        if onion.is_empty() || onion.len() > 128 {
+            return Err(Error::InvalidMessage("nieprawidłowy adres onion"));
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('onion', ?1)",
+            params![onion],
+        )?;
+        Ok(())
+    }
+
     /// Własny profil. Nazwa i adres są puste, dopóki nie wywołano [`Self::set_profile`].
     pub fn profile(&self) -> Result<Profile> {
         Ok(Profile {

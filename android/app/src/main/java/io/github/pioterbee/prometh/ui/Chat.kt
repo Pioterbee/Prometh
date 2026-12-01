@@ -38,6 +38,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import io.github.pioterbee.prometh.Notifications
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +70,13 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
     var draft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+
+    val context = LocalContext.current
+    DisposableEffect(contactId) {
+        AppState.openChatId = contactId
+        Notifications.cancelForContact(context, contactId)
+        onDispose { if (AppState.openChatId == contactId) AppState.openChatId = null }
+    }
 
     // Otwarta rozmowa = przeczytane wiadomości.
     LaunchedEffect(messages) {
@@ -185,8 +195,8 @@ private fun StateBanner(contact: Contact) {
             }
         }
         ContactState.AWAITING_ACCEPTANCE -> InfoBanner(
-            "Czekamy na połączenie z ${contact.name}. Wiadomości zostaną wysłane, " +
-                "gdy kontakt potwierdzi znajomość.",
+            "Łączenie z ${contact.name}… Wiadomości zostaną wysłane, gdy kontakt " +
+                "będzie online i potwierdzi znajomość.",
         )
         ContactState.BLOCKED -> InfoBanner("Ten kontakt jest zablokowany.")
         ContactState.ACTIVE -> Unit
