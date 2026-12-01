@@ -117,6 +117,10 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                 }
             }
 
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) { AppLockSettings() }
+            }
+
             OutlinedButton(onClick = { nav.push(Screen.Backup) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Kopia zapasowa")
             }
