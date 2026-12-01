@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Płomień — ikona Prometh (oryginalny rysunek) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F26B21"
+        android:pathData="M54,24C58,36 72,42 72,60C72,71 64,80 54,80C44,80 36,71 36,60C36,50 42,45 45,38C47,46 50,49 53,50C50,42 51,32 54,24Z" />
+    <path
+        android:fillColor="#FFC145"
+        android:pathData="M54,50C57,57 63,60 63,67C63,73 59,77 54,77C49,77 45,73 45,67C45,62 49,59 51,55C52,59 53,60 55,61C54,57 53,54 54,50Z" />
+</vector>

@@ -1,0 +1,20 @@
+[package]
+name = "prometh-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Powiązania rdzenia Prometh dla Kotlina (UniFFI)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "prometh_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+prometh-core = { path = "../core" }
+uniffi = { version = "0.33", features = ["cli"] }
+thiserror = "2"
