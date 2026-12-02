@@ -91,8 +91,11 @@ fn event_contact(e: &Event) -> Option<ContactId> {
         | Event::Read { contact_id, .. }
         | Event::SessionRenewalRequested { contact_id }
         | Event::SessionRenewed { contact_id }
-        | Event::ContactChangedDevice { contact_id } => Some(*contact_id),
-        Event::Duplicate | Event::Rejected(_) => None,
+        | Event::ContactChangedDevice { contact_id }
+        | Event::FileOffered { contact_id, .. }
+        | Event::ReactionChanged { contact_id, .. } => Some(*contact_id),
+        // Fragmenty plików przychodzą setkami — nie ruszamy przy każdym kolejki.
+        Event::FileProgress { .. } | Event::Duplicate | Event::Rejected(_) => None,
     }
 }
 
@@ -163,10 +166,11 @@ impl Engine {
     }
 
     /// Jedno przejście kolejki: wysyła wszystkie gotowe ramki, równolegle do różnych adresów.
-    pub async fn flush_once(&self, connector: &dyn Connector) {
+    /// Zwraca liczbę ramek potwierdzonych przez odbiorców.
+    pub async fn flush_once(&self, connector: &dyn Connector) -> usize {
         let frames = match self.core().due_frames(now_ms()) {
             Ok(f) => f,
-            Err(_) => return,
+            Err(_) => return 0,
         };
         // Grupowanie po adresie z zachowaniem kolejności nadania.
         let mut groups: BTreeMap<String, Vec<OutgoingFrame>> = BTreeMap::new();
@@ -176,39 +180,53 @@ impl Engine {
         let sends = groups
             .into_iter()
             .map(|(onion, frames)| self.send_group(connector, onion, frames));
-        futures::future::join_all(sends).await;
+        futures::future::join_all(sends).await.into_iter().sum()
     }
 
+    /// Wysyła ramki jednym połączeniem. Ramki idą strumieniowo (bez czekania
+    /// na potwierdzenie każdej), a potwierdzenia są odczytywane po kolei —
+    /// przez Tor to kilkadziesiąt razy szybciej niż ramka po ramce.
     async fn send_group(
         &self,
         connector: &dyn Connector,
         onion: String,
         frames: Vec<OutgoingFrame>,
-    ) {
+    ) -> usize {
         let mut stream = match timeout(self.connect_timeout, connector.connect(&onion)).await {
             Ok(Ok(s)) => s,
-            _ => return self.fail(&frames),
-        };
-        if !matches!(
-            timeout(self.io_timeout, wire::write_magic(&mut stream)).await,
-            Ok(Ok(()))
-        ) {
-            return self.fail(&frames);
-        }
-        for (i, f) in frames.iter().enumerate() {
-            let acked = timeout(self.io_timeout, async {
-                wire::write_frame(&mut stream, &f.bytes).await?;
-                wire::read_ack(&mut stream).await
-            })
-            .await;
-            match acked {
-                Ok(Ok(true)) => {
-                    let _ = self.core().frame_sent(f.outbox_id, now_ms());
-                }
-                _ => return self.fail(&frames[i..]),
+            _ => {
+                self.fail(&frames);
+                return 0;
             }
+        };
+        let (mut reader, mut writer) = tokio::io::split(&mut stream);
+        let write_all = async {
+            wire::write_magic(&mut writer).await?;
+            for f in &frames {
+                wire::write_frame(&mut writer, &f.bytes).await?;
+            }
+            Ok::<_, io::Error>(())
+        };
+        // Zapis i odczyt potwierdzeń równolegle: odbiorca potwierdza na bieżąco.
+        let read_acks = async {
+            let mut acked = 0usize;
+            for f in &frames {
+                match timeout(self.io_timeout, wire::read_ack(&mut reader)).await {
+                    Ok(Ok(true)) => {
+                        let _ = self.core().frame_sent(f.outbox_id, now_ms());
+                        acked += 1;
+                    }
+                    _ => break,
+                }
+            }
+            acked
+        };
+        let (_, acked) = tokio::join!(write_all, read_acks);
+        if acked < frames.len() {
+            self.fail(&frames[acked..]);
         }
-        let _ = stream.shutdown().await;
+        let _ = writer.shutdown().await;
+        acked
     }
 
     fn fail(&self, frames: &[OutgoingFrame]) {
@@ -226,7 +244,11 @@ impl Engine {
         interval: Duration,
     ) {
         loop {
-            self.flush_once(connector.as_ref()).await;
+            // Postęp (np. kolejne okno fragmentów pliku) — od razu następna porcja.
+            if self.flush_once(connector.as_ref()).await > 0 {
+                tokio::task::yield_now().await;
+                continue;
+            }
             tokio::select! {
                 _ = self.flush.notified() => {}
                 _ = tokio::time::sleep(interval) => {}

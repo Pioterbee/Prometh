@@ -48,6 +48,26 @@ pub enum Body {
     Read { ids: Vec<MessageId> },
     /// Pierwsza wiadomość nowej sesji po przeniesieniu konta na inny telefon.
     Reset,
+    /// Zapowiedź pliku; fragmenty przychodzą w kolejnych wiadomościach (US-3.4).
+    FileOffer {
+        id: MessageId,
+        sent_at: i64,
+        name: String,
+        mime: String,
+        size: u64,
+        chunk_count: u32,
+        sha256: [u8; 32],
+        caption: String,
+        reply_to: Option<MessageId>,
+    },
+    /// Fragment pliku — każdy szyfrowany osobno.
+    FileChunk {
+        id: MessageId,
+        index: u32,
+        data: Vec<u8>,
+    },
+    /// Reakcja na wiadomość; pusty tekst usuwa reakcję (US-3.5).
+    Reaction { target: MessageId, emoji: String },
 }
 
 /// Wiadomość kontrolna wysyłana bez sesji Olm, podpisana kluczem Ed25519

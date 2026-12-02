@@ -18,6 +18,7 @@ use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::files;
 use crate::frame::{Frame, Payload};
 use crate::invite::{Invite, InviteKind};
 use crate::protocol::{
@@ -34,8 +35,8 @@ pub struct Prometh {
     pickle_key: Zeroizing<[u8; 32]>,
 }
 
-/// Niedostarczona wiadomość do ponownego zaszyfrowania: id, treść, czas, odpowiedź na.
-type PendingRow = (Vec<u8>, String, i64, Option<Vec<u8>>);
+/// Niedostarczona wiadomość do ponownego zaszyfrowania: id, treść, czas, odpowiedź na, rodzaj.
+type PendingRow = (Vec<u8>, String, i64, Option<Vec<u8>>, i64);
 
 fn session_config() -> SessionConfig {
     SessionConfig::version_1()
@@ -90,6 +91,10 @@ impl Prometh {
 
     pub(crate) fn connection_mut(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+
+    pub(crate) fn pickle_key(&self) -> &[u8; 32] {
+        &self.pickle_key
     }
 
     pub(crate) fn account(&self) -> &Account {
@@ -541,7 +546,7 @@ impl Prometh {
     // Sesje i szyfrowanie
     // ------------------------------------------------------------------
 
-    fn load_session(&self, contact_id: ContactId) -> Result<Session> {
+    pub(crate) fn load_session(&self, contact_id: ContactId) -> Result<Session> {
         let p: String = self
             .conn
             .query_row(
@@ -557,7 +562,7 @@ impl Prometh {
         )?))
     }
 
-    fn save_session(
+    pub(crate) fn save_session(
         tx: &Transaction,
         pickle_key: &[u8; 32],
         contact_id: ContactId,
@@ -572,12 +577,12 @@ impl Prometh {
     }
 
     /// Szyfruje kopertę i zwraca gotową ramkę.
-    fn seal(&self, session: &mut Session, envelope: &Envelope) -> Result<Vec<u8>> {
+    pub(crate) fn seal(&self, session: &mut Session, envelope: &Envelope) -> Result<Vec<u8>> {
         let message = session.encrypt(envelope.to_bytes()?)?;
         Frame::olm(self.account.curve25519_key(), message).encode()
     }
 
-    fn enqueue(
+    pub(crate) fn enqueue(
         tx: &Transaction,
         contact_id: ContactId,
         message_id: Option<&MessageId>,
@@ -585,10 +590,23 @@ impl Prometh {
         now: i64,
         held: bool,
     ) -> Result<()> {
+        Self::enqueue_seq(tx, contact_id, message_id, frame, now, held, None)
+    }
+
+    /// Jak [`Self::enqueue`], z numerem części pliku: -1 = zapowiedź, 0.. = fragment.
+    pub(crate) fn enqueue_seq(
+        tx: &Transaction,
+        contact_id: ContactId,
+        message_id: Option<&MessageId>,
+        frame: &[u8],
+        now: i64,
+        held: bool,
+        seq: Option<i64>,
+    ) -> Result<()> {
         tx.execute(
-            "INSERT INTO outbox (contact_id, message_id, frame, created_at, next_attempt_at, held)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-            params![contact_id, message_id.map(|m| &m[..]), frame, now, held],
+            "INSERT INTO outbox (contact_id, message_id, frame, created_at, next_attempt_at, held, seq)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+            params![contact_id, message_id.map(|m| &m[..]), frame, now, held, seq],
         )?;
         Ok(())
     }
@@ -727,6 +745,35 @@ impl Prometh {
         let reply_to = reply_to.and_then(|r| <MessageId>::try_from(r.as_slice()).ok());
 
         let mut session = self.load_session(contact_id)?;
+        if let Some(meta) = files::load_file_meta(&self.conn, message_id)? {
+            // Plik: zapowiedź i fragmenty od nowa.
+            let me = self.account.curve25519_key();
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "DELETE FROM outbox WHERE message_id = ?1",
+                params![&message_id[..]],
+            )?;
+            tx.execute(
+                "UPDATE messages SET status = ?1, sent_at = ?2 WHERE id = ?3",
+                params![MessageStatus::Pending.to_i64(), now, &message_id[..]],
+            )?;
+            files::enqueue_offer(
+                &tx,
+                me,
+                &mut session,
+                contact_id,
+                message_id,
+                &meta,
+                &text,
+                now,
+                reply_to,
+                now,
+                held,
+            )?;
+            Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
+            tx.commit()?;
+            return Ok(());
+        }
         let frame = self.seal(
             &mut session,
             &Envelope::new(Body::Text {
@@ -755,6 +802,7 @@ impl Prometh {
     /// Najpierw oznacza jako nieudane wiadomości starsze niż 30 dni.
     pub fn due_frames(&mut self, now: i64) -> Result<Vec<OutgoingFrame>> {
         self.expire_outbox(now)?;
+        self.materialize_file_chunks(now)?;
         let mut stmt = self.conn.prepare(
             "SELECT o.id, o.contact_id, c.onion, o.frame FROM outbox o
              JOIN contacts c ON c.id = o.contact_id
@@ -1205,6 +1253,54 @@ impl Prometh {
                 }
                 Event::Read { contact_id, ids }
             }
+            Body::FileOffer {
+                id,
+                sent_at,
+                name,
+                mime,
+                size,
+                chunk_count,
+                sha256,
+                caption,
+                reply_to,
+            } if state == ContactState::Active => files::receive_offer(
+                &tx,
+                self.account.curve25519_key(),
+                &mut session,
+                contact_id,
+                id,
+                sent_at,
+                name,
+                mime,
+                size,
+                chunk_count,
+                sha256,
+                caption,
+                reply_to,
+                now,
+            )?,
+            Body::FileChunk { id, index, data } if state == ContactState::Active => {
+                files::receive_chunk(
+                    &tx,
+                    self.account.curve25519_key(),
+                    &mut session,
+                    contact_id,
+                    id,
+                    index,
+                    data,
+                    now,
+                )?
+            }
+            Body::Reaction { target, emoji } if state == ContactState::Active => {
+                files::receive_reaction(&tx, contact_id, target, emoji)?
+            }
+            Body::FileOffer { .. } | Body::FileChunk { .. } | Body::Reaction { .. } => {
+                drop(tx);
+                if replaced {
+                    self.reload_account()?;
+                }
+                return Ok(Event::Rejected(RejectReason::ProtocolViolation));
+            }
             Body::Reset => {
                 if replaced {
                     Event::ContactChangedDevice { contact_id }
@@ -1405,7 +1501,7 @@ impl Prometh {
         )?;
         let pending: Vec<PendingRow> = {
             let mut stmt = tx.prepare(
-                "SELECT id, body, sent_at, reply_to FROM messages
+                "SELECT id, body, sent_at, reply_to, kind FROM messages
                  WHERE contact_id = ?1 AND outgoing = 1 AND status IN (?2, ?3)
                  ORDER BY sent_at, rowid",
             )?;
@@ -1415,15 +1511,29 @@ impl Prometh {
                     MessageStatus::Pending.to_i64(),
                     MessageStatus::Failed.to_i64()
                 ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for (id, text, sent_at, reply_to) in pending {
+        for (id, text, sent_at, reply_to, kind) in pending {
             let Ok(id) = <MessageId>::try_from(id.as_slice()) else {
                 continue;
             };
             let reply_to = reply_to.and_then(|r| <MessageId>::try_from(r.as_slice()).ok());
+            tx.execute(
+                "UPDATE messages SET status = ?1 WHERE id = ?2",
+                params![MessageStatus::Pending.to_i64(), &id[..]],
+            )?;
+            if kind == 1 {
+                // Plik: zapowiedź od nowa, fragmenty od początku (odbiorca pomija duplikaty).
+                if let Some(meta) = files::load_file_meta(tx, &id)? {
+                    files::enqueue_offer(
+                        tx, me, session, contact_id, &id, &meta, &text, sent_at, reply_to, now,
+                        false,
+                    )?;
+                }
+                continue;
+            }
             let body = Envelope::new(Body::Text {
                 id,
                 sent_at,
@@ -1431,10 +1541,6 @@ impl Prometh {
                 reply_to,
             });
             let frame = Frame::olm(me, session.encrypt(body.to_bytes()?)?).encode()?;
-            tx.execute(
-                "UPDATE messages SET status = ?1 WHERE id = ?2",
-                params![MessageStatus::Pending.to_i64(), &id[..]],
-            )?;
             Self::enqueue(tx, contact_id, Some(&id), &frame, now, false)?;
         }
         Self::save_session(tx, pickle_key, contact_id, session)?;
@@ -1459,12 +1565,44 @@ impl Prometh {
     /// Historia rozmowy w kolejności nadania (US-3.2, US-6.1).
     pub fn messages(&self, contact_id: ContactId) -> Result<Vec<Message>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, contact_id, outgoing, body, sent_at, received_at, status, reply_to
-             FROM messages WHERE contact_id = ?1 ORDER BY sent_at, rowid",
+            "SELECT m.id, m.contact_id, m.outgoing, m.body, m.sent_at, m.received_at, m.status,
+                    m.reply_to, f.name, f.mime, f.size, f.chunk_count, f.complete,
+                    CASE WHEN m.outgoing = 1
+                         THEN f.next_chunk - (SELECT count(*) FROM outbox o
+                                              WHERE o.message_id = m.id AND o.seq >= 0)
+                         ELSE f.received_chunks END
+             FROM messages m LEFT JOIN files f ON f.message_id = m.id
+             WHERE m.contact_id = ?1 ORDER BY m.sent_at, m.rowid",
         )?;
         let rows = stmt.query_map(params![contact_id], |r| {
             let id: Vec<u8> = r.get(0)?;
             let reply_to: Option<Vec<u8>> = r.get(7)?;
+            let name: Option<String> = r.get(8)?;
+            let attachment = match name {
+                Some(name) => {
+                    let outgoing: bool = r.get(2)?;
+                    let status = MessageStatus::from_i64(r.get(6)?);
+                    let count: i64 = r.get(11)?;
+                    let done: i64 = r.get(13)?;
+                    // Dostarczony plik wychodzący — wszystkie fragmenty dotarły.
+                    let done = if outgoing
+                        && matches!(status, MessageStatus::Delivered | MessageStatus::Read)
+                    {
+                        count
+                    } else {
+                        done.clamp(0, count)
+                    };
+                    Some(Attachment {
+                        name,
+                        mime: r.get(9)?,
+                        size: r.get::<_, i64>(10)? as u64,
+                        chunk_count: count as u32,
+                        chunks_done: done as u32,
+                        complete: r.get(12)?,
+                    })
+                }
+                None => None,
+            };
             Ok(Message {
                 id: id.as_slice().try_into().unwrap_or_default(),
                 contact_id: r.get(1)?,
@@ -1474,8 +1612,35 @@ impl Prometh {
                 received_at: r.get(5)?,
                 status: MessageStatus::from_i64(r.get(6)?),
                 reply_to: reply_to.and_then(|v| v.as_slice().try_into().ok()),
+                attachment,
+                reactions: Vec::new(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+
+        // Reakcje w tej rozmowie.
+        let mut stmt = self.conn.prepare(
+            "SELECT r.message_id, r.from_me, r.emoji FROM reactions r
+             JOIN messages m ON m.id = r.message_id WHERE m.contact_id = ?1",
+        )?;
+        let reactions = stmt.query_map(params![contact_id], |r| {
+            let id: Vec<u8> = r.get(0)?;
+            Ok((id, r.get::<_, bool>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut by_id: std::collections::HashMap<Vec<u8>, Vec<Reaction>> = Default::default();
+        for row in reactions {
+            let (id, from_me, emoji) = row?;
+            by_id
+                .entry(id)
+                .or_default()
+                .push(Reaction { emoji, from_me });
+        }
+        for m in &mut messages {
+            if let Some(mut rs) = by_id.remove(&m.id[..]) {
+                rs.sort_by_key(|r| !r.from_me);
+                m.reactions = rs;
+            }
+        }
+        Ok(messages)
     }
 }

@@ -252,3 +252,52 @@ async fn garbage_connection_is_rejected_without_crashing() {
         .unwrap();
     assert!(r.is_err());
 }
+
+#[tokio::test]
+async fn file_streams_over_wire_protocol_in_windows() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+    let qr = ania
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let ania_id = bartek.core().accept_invite(&qr, now_ms()).unwrap();
+    settle(&bartek, &ania).await;
+
+    let dir = TempDir::new().unwrap();
+    let original: Vec<u8> = (0..100 * prometh_core::FILE_CHUNK_SIZE)
+        .map(|i| (i % 253) as u8)
+        .collect();
+    let path = dir.path().join("f.bin");
+    std::fs::write(&path, &original).unwrap();
+    let fid = bartek
+        .core()
+        .send_file(
+            ania_id,
+            &path,
+            "f.bin",
+            "application/octet-stream",
+            "",
+            None,
+            now_ms(),
+        )
+        .unwrap();
+
+    // Każde przejście wysyła co najwyżej okno; liczba przejść ~ 100/32 + potwierdzenia.
+    let mut rounds = 0;
+    loop {
+        let sent = bartek.engine.flush_once(&bartek.connector).await;
+        ania.engine.flush_once(&ania.connector).await;
+        rounds += 1;
+        let done = bartek.core().messages(ania_id).unwrap()[0].status == MessageStatus::Delivered;
+        if done || rounds > 20 {
+            break;
+        }
+        assert!(sent > 0 || rounds > 1, "brak postępu");
+    }
+    assert!(rounds <= 8, "za dużo przejść: {rounds}");
+    let out = dir.path().join("out.bin");
+    ania.core().export_file(&fid, &out).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), original);
+}

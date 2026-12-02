@@ -106,6 +106,33 @@ fn two_nodes_talk_over_real_tor() {
         "Cześć przez Tor!"
     );
 
+    // Plik ~0,5 MB (43 fragmenty) przez Tor.
+    let original: Vec<u8> = (0..500_000).map(|i| (i % 251) as u8).collect();
+    let path = db.path().join("plik.bin");
+    std::fs::write(&path, &original).unwrap();
+    let fid = b
+        .lock()
+        .unwrap()
+        .send_file(
+            ania_id,
+            &path,
+            "plik.bin",
+            "application/octet-stream",
+            "",
+            None,
+            now_ms(),
+        )
+        .unwrap();
+    net_b.flush();
+    wait_until("dostarczenie pliku 0,5 MB", limit, || {
+        let m = b.lock().unwrap().messages(ania_id).unwrap();
+        m.iter()
+            .any(|m| m.id == fid && m.status == MessageStatus::Delivered)
+    });
+    let out = da.path().join("odebrany.bin");
+    a.lock().unwrap().export_file(&fid, &out).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), original);
+
     net_a.stop();
     net_b.stop();
 }

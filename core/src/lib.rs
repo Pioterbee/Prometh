@@ -25,6 +25,7 @@
 
 mod backup;
 mod error;
+mod files;
 mod frame;
 mod invite;
 mod messenger;
@@ -35,6 +36,7 @@ mod types;
 
 pub use backup::{is_safe_relative_path, BackupFile, MIN_BACKUP_PASSWORD_CHARS};
 pub use error::{Error, Result};
+pub use files::sanitize_file_name;
 pub use frame::{FRAME_SIZES, MAX_PAYLOAD};
 pub use invite::{Invite, InviteKind, INVITE_PREFIX};
 pub use messenger::Prometh;

@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.5.0"
+        versionName = "0.6.0"
 
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -82,6 +82,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
 
     // Most Kotlin ↔ Rust (UniFFI używa JNA)
     implementation("net.java.dev.jna:jna:5.15.0@aar")

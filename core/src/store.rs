@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -119,6 +119,40 @@ fn migrate(conn: &Connection) -> Result<()> {
              ALTER TABLE contacts ADD COLUMN last_seen INTEGER;
              ALTER TABLE contacts ADD COLUMN reset_nonce BLOB;
              PRAGMA user_version = 2;
+             COMMIT;",
+        )?;
+    }
+    if version < 3 {
+        // v3: pliki we fragmentach (US-3.4) i reakcje (US-3.5).
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE messages ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE outbox ADD COLUMN seq INTEGER;
+             CREATE TABLE files (
+                 message_id      BLOB PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                 name            TEXT NOT NULL,
+                 mime            TEXT NOT NULL,
+                 size            INTEGER NOT NULL,
+                 chunk_count     INTEGER NOT NULL,
+                 sha256          BLOB NOT NULL,
+                 received_chunks INTEGER NOT NULL DEFAULT 0,
+                 next_chunk      INTEGER NOT NULL DEFAULT 0,
+                 complete        INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE file_chunks (
+                 message_id BLOB NOT NULL REFERENCES files(message_id) ON DELETE CASCADE,
+                 idx        INTEGER NOT NULL,
+                 data       BLOB NOT NULL,
+                 PRIMARY KEY (message_id, idx)
+             );
+             CREATE TABLE reactions (
+                 message_id BLOB NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                 from_me    INTEGER NOT NULL,
+                 emoji      TEXT NOT NULL,
+                 PRIMARY KEY (message_id, from_me)
+             );
+             CREATE INDEX outbox_by_message ON outbox(message_id);
+             PRAGMA user_version = 3;
              COMMIT;",
         )?;
     }

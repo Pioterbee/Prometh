@@ -1,62 +1,90 @@
 package io.github.pioterbee.prometh.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-import io.github.pioterbee.prometh.Notifications
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.pioterbee.prometh.AppState
+import io.github.pioterbee.prometh.Attachments
+import io.github.pioterbee.prometh.Notifications
 import io.github.pioterbee.prometh.core.Contact
 import io.github.pioterbee.prometh.core.ContactState
 import io.github.pioterbee.prometh.core.Message
 import io.github.pioterbee.prometh.core.MessageStatus
+import io.github.pioterbee.prometh.core.allowedReactions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
-/** Rozmowa z kontaktem (US-3.1–3.3). */
+/** Rozmowa z kontaktem (US-3.1–3.5). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(nav: Navigator, contactId: Long) {
@@ -69,20 +97,55 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
     val messages = remember(revision) { runCatching { core.messages(contactId) }.getOrDefault(emptyList()) }
     var draft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var replyTo by remember { mutableStateOf<Message?>(null) }
+    var sending by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
     DisposableEffect(contactId) {
         AppState.openChatId = contactId
         Notifications.cancelForContact(context, contactId)
         onDispose { if (AppState.openChatId == contactId) AppState.openChatId = null }
     }
 
-    // Otwarta rozmowa = przeczytane wiadomości.
+    // Otwarta rozmowa = przeczytane wiadomości (pliki — dopiero gdy dotarły w całości).
     LaunchedEffect(messages) {
-        val unread = messages.filter { !it.outgoing && it.status == MessageStatus.DELIVERED }.map { it.id }
+        val unread = messages.filter {
+            !it.outgoing && it.status == MessageStatus.DELIVERED && (it.attachment?.complete ?: true)
+        }.map { it.id }
         if (unread.isNotEmpty()) mutate { core.markRead(contactId, unread, now()) }
+    }
+    LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+
+    // Wybór pliku lub zdjęcia (US-3.4).
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        sending = true
+        error = null
+        val caption = draft.trim()
+        val reply = replyTo?.id
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    val p = Attachments.prepare(context, uri)
+                    try {
+                        core.sendFile(contactId, p.file.absolutePath, p.name, p.mime, caption, reply, now())
+                    } finally {
+                        p.file.delete() // treść jest już w zaszyfrowanej bazie
+                    }
+                }
+            }
+            sending = false
+            r.onSuccess {
+                draft = ""
+                replyTo = null
+                AppState.changed()
+                io.github.pioterbee.prometh.PromethApp.instance.flush()
+            }.onFailure { error = if (it is Attachments.TooLarge) it.message else it.userMessage() }
+        }
     }
 
     Scaffold(
@@ -132,6 +195,24 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
             if (contact.state == ContactState.ACTIVE || contact.state == ContactState.AWAITING_ACCEPTANCE) {
                 Surface(tonalElevation = 3.dp) {
                     Column(Modifier.navigationBarsPadding().imePadding()) {
+                        replyTo?.let { r ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        if (r.outgoing) "Odpowiedź na Twoją wiadomość" else "Odpowiedź: ${contact.displayName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(snippet(r), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { replyTo = null }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Anuluj odpowiedź")
+                                }
+                            }
+                        }
                         error?.let {
                             Text(
                                 it,
@@ -140,10 +221,14 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             )
                         }
+                        if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
                         Row(
                             Modifier.fillMaxWidth().padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            IconButton(enabled = !sending, onClick = { pickFile.launch("*/*") }) {
+                                Icon(Icons.Default.Add, contentDescription = "Dołącz zdjęcie lub plik")
+                            }
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = { draft = it; error = null },
@@ -152,10 +237,13 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
                                 modifier = Modifier.weight(1f),
                             )
                             IconButton(
-                                enabled = draft.isNotBlank(),
+                                enabled = draft.isNotBlank() && !sending,
                                 onClick = {
-                                    mutate { core.sendText(contactId, draft, null, now()) }
-                                        .onSuccess { draft = "" }
+                                    mutate { core.sendText(contactId, draft, replyTo?.id, now()) }
+                                        .onSuccess {
+                                            draft = ""
+                                            replyTo = null
+                                        }
                                         .onFailure { error = it.userMessage() }
                                 },
                             ) {
@@ -167,17 +255,37 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
             }
         },
     ) { padding ->
+        val byId = remember(messages) { messages.withIndex().associateBy({ it.value.id }, { it }) }
         Column(Modifier.fillMaxSize().padding(padding)) {
             StateBanner(contact)
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                contentPadding = PaddingValues(12.dp),
             ) {
-                items(messages, key = { it.id }) { m -> Bubble(m, contact) }
+                itemsIndexed(messages, key = { _, m -> m.id }) { _, m ->
+                    val quoted = m.replyTo?.let { byId[it] }
+                    Bubble(
+                        m = m,
+                        contact = contact,
+                        quoted = quoted?.value,
+                        onQuoteClick = { quoted?.index?.let { i -> scope.launch { listState.animateScrollToItem(i) } } },
+                        onReply = { replyTo = m },
+                        onError = { error = it },
+                    )
+                }
             }
         }
+    }
+}
+
+private fun snippet(m: Message): String {
+    val att = m.attachment
+    return when {
+        att != null && m.text.isNotBlank() -> "📎 ${att.name}: ${m.text}"
+        att != null -> "📎 ${att.name}"
+        else -> m.text
     }
 }
 
@@ -229,43 +337,184 @@ private fun InfoBanner(text: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(m: Message, contact: Contact) {
+private fun Bubble(
+    m: Message,
+    contact: Contact,
+    quoted: Message?,
+    onQuoteClick: () -> Unit,
+    onReply: () -> Unit,
+    onError: (String) -> Unit,
+) {
     val mine = m.outgoing
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    var pendingSave by remember { mutableStateOf<File?>(null) }
+    val att = m.attachment
+    val canOpen = att != null && (mine || att.complete)
+    val isImage = att != null && att.mime.startsWith("image/")
+
+    val saveFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(att?.mime ?: "application/octet-stream"),
+    ) { dest: Uri? ->
+        val f = pendingSave
+        pendingSave = null
+        if (dest != null && f != null) {
+            scope.launch(Dispatchers.IO) { runCatching { Attachments.saveTo(context, f, dest) } }
+        }
+    }
+
+    fun withFile(action: (File) -> Unit) {
+        scope.launch {
+            val f = withContext(Dispatchers.IO) {
+                runCatching { Attachments.exportForViewing(context, core, m) }
+            }
+            f.onSuccess(action).onFailure { onError(it.userMessage()) }
+        }
+    }
+
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-        Column(
-            Modifier.widthIn(max = 300.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    if (mine) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                )
-                .clickable(enabled = mine && m.status == MessageStatus.FAILED) {
-                    mutate { core.retryFailed(m.id, now()) }
-                }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Text(m.text, style = MaterialTheme.typography.bodyLarge)
-            Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    formatTime(m.sentAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (mine) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        when (m.status) {
-                            MessageStatus.PENDING ->
-                                if (isReachable(contact)) "🕓" else "🕓 dotrze, gdy ${contact.displayName} będzie online"
-                            MessageStatus.DELIVERED -> "✓"
-                            MessageStatus.READ -> "✓✓"
-                            MessageStatus.FAILED -> "nie wysłano — dotknij, aby ponowić"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (m.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+        Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+            Column(
+                Modifier.widthIn(max = 300.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (mine) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
                     )
+                    .combinedClickable(
+                        onClick = {
+                            when {
+                                mine && m.status == MessageStatus.FAILED -> mutate { core.retryFailed(m.id, now()) }
+                                canOpen -> withFile { f ->
+                                    if (!Attachments.open(context, f, att!!.mime)) {
+                                        onError("Brak aplikacji do otwarcia tego pliku — zapisz go na telefonie.")
+                                    }
+                                }
+                            }
+                        },
+                        onLongClick = { menu = true },
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                if (quoted != null) {
+                    Text(
+                        snippet(quoted),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
+                            .clickable(onClick = onQuoteClick)
+                            .padding(8.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                }
+                if (att != null) {
+                    if (isImage && canOpen) {
+                        val thumb by produceState<Bitmap?>(null, m.id, att.complete) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching { Attachments.thumbnail(context, core, m) }.getOrNull()
+                            }
+                        }
+                        thumb?.let {
+                            Image(
+                                it.asImageBitmap(),
+                                contentDescription = att.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        } ?: Text("🖼 ${att.name}")
+                    } else {
+                        Text("📎 ${att.name}", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            Attachments.formatSize(att.size.toLong()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val inProgress = (mine && m.status == MessageStatus.PENDING) || (!mine && !att.complete)
+                    if (inProgress && att.chunkCount.toInt() > 0) {
+                        val fraction = att.chunksDone.toFloat() / att.chunkCount.toFloat()
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        )
+                        Text(
+                            (if (mine) "Wysyłanie " else "Odbieranie ") + "${(fraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (m.text.isNotBlank()) Spacer(Modifier.size(4.dp))
+                }
+                if (m.text.isNotBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        formatTime(m.sentAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (mine) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            when (m.status) {
+                                MessageStatus.PENDING ->
+                                    if (isReachable(contact)) "🕓" else "🕓 dotrze, gdy ${contact.displayName} będzie online"
+                                MessageStatus.DELIVERED -> "✓"
+                                MessageStatus.READ -> "✓✓"
+                                MessageStatus.FAILED -> "nie wysłano — dotknij, aby ponowić"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (m.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (m.reactions.isNotEmpty()) {
+                Text(
+                    m.reactions.joinToString(" ") { it.emoji },
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (contact.state == ContactState.ACTIVE) {
+                    val mineReaction = m.reactions.firstOrNull { it.fromMe }?.emoji
+                    Row(Modifier.padding(horizontal = 8.dp)) {
+                        allowedReactions().forEach { e ->
+                            TextButton(onClick = {
+                                menu = false
+                                // Ta sama reakcja drugi raz = usunięcie.
+                                mutate { core.react(contact.id, m.id, if (e == mineReaction) "" else e, now()) }
+                                    .onFailure { onError(it.userMessage()) }
+                            }) { Text(e, style = MaterialTheme.typography.titleLarge) }
+                        }
+                    }
+                    DropdownMenuItem(text = { Text("Odpowiedz") }, onClick = { menu = false; onReply() })
+                }
+                if (m.text.isNotBlank()) {
+                    DropdownMenuItem(text = { Text("Kopiuj tekst") }, onClick = {
+                        menu = false
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
+                    })
+                }
+                if (canOpen) {
+                    DropdownMenuItem(text = { Text("Zapisz na telefonie") }, onClick = {
+                        menu = false
+                        withFile { f ->
+                            pendingSave = f
+                            saveFile.launch(att!!.name)
+                        }
+                    })
                 }
             }
         }

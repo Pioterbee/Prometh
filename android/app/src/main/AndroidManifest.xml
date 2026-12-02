@@ -44,6 +44,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Udostępnianie plików z rozmów do podglądu (galeria, przeglądarka PDF) -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.pliki"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Utrzymuje połączenie z siecią Tor, gdy aplikacja jest w tle (US-4.3) -->
         <service
             android:name=".NetworkService"
