@@ -68,6 +68,8 @@ pub enum Body {
     },
     /// Reakcja na wiadomość; pusty tekst usuwa reakcję (US-3.5).
     Reaction { target: MessageId, emoji: String },
+    /// Zmiana czasu znikania wiadomości w rozmowie; 0 = wyłączone (US-7.1).
+    SetDisappearing { seconds: u32 },
 }
 
 /// Wiadomość kontrolna wysyłana bez sesji Olm, podpisana kluczem Ed25519

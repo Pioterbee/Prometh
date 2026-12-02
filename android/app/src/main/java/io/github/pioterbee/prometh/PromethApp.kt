@@ -249,6 +249,9 @@ object AppState {
     /** Czy aplikacja jest na ekranie. */
     var inForeground by mutableStateOf(false)
 
+    /** Ochrona ekranu: bez zrzutów i podglądu w ostatnich aplikacjach (US-7.5). */
+    var secureScreen by mutableStateOf(false)
+
     /** Czy pokazać ekran blokady (US-1.3). */
     var locked by mutableStateOf(false)
 
@@ -280,6 +283,12 @@ object Prefs {
 
     fun setAskedNotifications(context: Context) {
         prefs(context).edit().putBoolean(ASKED_NOTIFICATIONS, true).apply()
+    }
+
+    fun secureScreen(context: Context): Boolean = prefs(context).getBoolean("secure_screen", false)
+
+    fun setSecureScreen(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("secure_screen", on).apply()
     }
 
     fun clear(context: Context) {

@@ -38,7 +38,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.pioterbee.prometh.AppState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.RadioButton
 import io.github.pioterbee.prometh.core.ContactState
+import io.github.pioterbee.prometh.core.describeDisappearing
+import io.github.pioterbee.prometh.core.disappearingOptions
 
 /** Szczegóły kontaktu: weryfikacja numerem bezpieczeństwa, nazwa, blokada, usunięcie. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -127,6 +131,31 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                     mutate { core.renameContact(contactId, localName.trim().ifEmpty { null }) }
                         .onFailure { error = it.userMessage() }
                 }) { Text("Zapisz nazwę") }
+            }
+
+            // Znikające wiadomości (US-7.1)
+            if (contact.state == ContactState.ACTIVE) {
+                Text("Znikające wiadomości", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Wiadomości znikają z obu telefonów po wybranym czasie od przeczytania. " +
+                        "Ustawienie widzicie oboje i nie trafia do kopii zapasowej.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                (listOf(0u) + disappearingOptions()).forEach { secs ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = contact.disappearSecs == secs,
+                            onClick = {
+                                mutate { core.setDisappearing(contactId, secs, now()) }
+                                    .onFailure { error = it.userMessage() }
+                            },
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = contact.disappearSecs == secs, onClick = null)
+                        Text(describeDisappearing(secs).replaceFirstChar { it.uppercase() }, Modifier.padding(start = 8.dp))
+                    }
+                }
             }
 
             HorizontalDivider()

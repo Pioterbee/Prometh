@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -67,6 +68,9 @@ fun ContactsScreen(nav: Navigator) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { nav.push(Screen.Search) }) {
+                        Icon(Icons.Default.Search, contentDescription = "Szukaj")
+                    }
                     IconButton(onClick = { nav.push(Screen.Settings) }) {
                         Icon(Icons.Default.Settings, contentDescription = "Ustawienia")
                     }
