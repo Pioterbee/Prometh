@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pliki z rozmów udostępniane do podglądu innym aplikacjom (tylko na czas otwarcia). -->
+<paths>
+    <cache-path name="pliki" path="pliki/" />
+</paths>

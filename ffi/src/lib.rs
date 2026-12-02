@@ -159,6 +159,22 @@ impl From<core::Contact> for Contact {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub chunk_count: u32,
+    pub chunks_done: u32,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Reaction {
+    pub emoji: String,
+    pub from_me: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct Message {
     pub id: String,
     pub contact_id: i64,
@@ -168,6 +184,8 @@ pub struct Message {
     pub received_at: Option<i64>,
     pub status: MessageStatus,
     pub reply_to: Option<String>,
+    pub attachment: Option<Attachment>,
+    pub reactions: Vec<Reaction>,
 }
 
 impl From<core::Message> for Message {
@@ -181,6 +199,22 @@ impl From<core::Message> for Message {
             received_at: m.received_at,
             status: m.status.into(),
             reply_to: m.reply_to.as_ref().map(|r| hex(r)),
+            attachment: m.attachment.map(|a| Attachment {
+                name: a.name,
+                mime: a.mime,
+                size: a.size,
+                chunk_count: a.chunk_count,
+                chunks_done: a.chunks_done,
+                complete: a.complete,
+            }),
+            reactions: m
+                .reactions
+                .into_iter()
+                .map(|r| Reaction {
+                    emoji: r.emoji,
+                    from_me: r.from_me,
+                })
+                .collect(),
         }
     }
 }
@@ -229,17 +263,54 @@ impl From<core::RejectReason> for RejectReason {
 
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum Event {
-    ContactAdded { contact_id: i64 },
-    ContactRequest { contact_id: i64 },
-    ContactAccepted { contact_id: i64 },
-    MessageReceived { contact_id: i64, message_id: String },
-    Delivered { contact_id: i64, ids: Vec<String> },
-    Read { contact_id: i64, ids: Vec<String> },
-    SessionRenewalRequested { contact_id: i64 },
-    SessionRenewed { contact_id: i64 },
-    ContactChangedDevice { contact_id: i64 },
+    ContactAdded {
+        contact_id: i64,
+    },
+    ContactRequest {
+        contact_id: i64,
+    },
+    ContactAccepted {
+        contact_id: i64,
+    },
+    MessageReceived {
+        contact_id: i64,
+        message_id: String,
+    },
+    Delivered {
+        contact_id: i64,
+        ids: Vec<String>,
+    },
+    Read {
+        contact_id: i64,
+        ids: Vec<String>,
+    },
+    SessionRenewalRequested {
+        contact_id: i64,
+    },
+    SessionRenewed {
+        contact_id: i64,
+    },
+    ContactChangedDevice {
+        contact_id: i64,
+    },
+    FileOffered {
+        contact_id: i64,
+        message_id: String,
+    },
+    FileProgress {
+        contact_id: i64,
+        message_id: String,
+        received: u32,
+        total: u32,
+    },
+    ReactionChanged {
+        contact_id: i64,
+        message_id: String,
+    },
     Duplicate,
-    Rejected { reason: RejectReason },
+    Rejected {
+        reason: RejectReason,
+    },
 }
 
 impl From<core::Event> for Event {
@@ -269,6 +340,31 @@ impl From<core::Event> for Event {
             }
             E::SessionRenewed { contact_id } => Event::SessionRenewed { contact_id },
             E::ContactChangedDevice { contact_id } => Event::ContactChangedDevice { contact_id },
+            E::FileOffered {
+                contact_id,
+                message_id,
+            } => Event::FileOffered {
+                contact_id,
+                message_id: hex(&message_id),
+            },
+            E::FileProgress {
+                contact_id,
+                message_id,
+                received,
+                total,
+            } => Event::FileProgress {
+                contact_id,
+                message_id: hex(&message_id),
+                received,
+                total,
+            },
+            E::ReactionChanged {
+                contact_id,
+                message_id,
+            } => Event::ReactionChanged {
+                contact_id,
+                message_id: hex(&message_id),
+            },
             E::Duplicate => Event::Duplicate,
             E::Rejected(r) => Event::Rejected { reason: r.into() },
         }
@@ -295,6 +391,18 @@ pub fn link_invite_ttl_ms() -> i64 {
 #[uniffi::export]
 pub fn reachable_window_ms() -> i64 {
     core::REACHABLE_WINDOW_MS
+}
+
+/// Największy plik do wysłania w bajtach (100 MiB).
+#[uniffi::export]
+pub fn max_file_size() -> u64 {
+    core::MAX_FILE_SIZE
+}
+
+/// Dozwolone reakcje, w kolejności wyświetlania.
+#[uniffi::export]
+pub fn allowed_reactions() -> Vec<String> {
+    core::REACTIONS.iter().map(|r| r.to_string()).collect()
 }
 
 /// Minimalna długość hasła kopii zapasowej.
@@ -564,6 +672,43 @@ impl PromethCore {
         let reply_to = reply_to.as_deref().map(unhex_id).transpose()?;
         let id = self.lock().send_text(contact_id, &text, reply_to, now)?;
         Ok(hex(&id))
+    }
+
+    /// Wysyła plik spod `path` (kopia robocza; po powrocie można ją usunąć).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_file(
+        &self,
+        contact_id: i64,
+        path: String,
+        name: String,
+        mime: String,
+        caption: String,
+        reply_to: Option<String>,
+        now: i64,
+    ) -> Result<String> {
+        let reply_to = reply_to.as_deref().map(unhex_id).transpose()?;
+        let id = self
+            .lock()
+            .send_file(contact_id, path, &name, &mime, &caption, reply_to, now)?;
+        Ok(hex(&id))
+    }
+
+    /// Zapisuje treść pliku z wiadomości pod `dest`.
+    pub fn export_file(&self, message_id: String, dest: String) -> Result<()> {
+        let id = unhex_id(&message_id)?;
+        Ok(self.lock().export_file(&id, dest)?)
+    }
+
+    /// Reakcja na wiadomość; pusty tekst usuwa moją reakcję.
+    pub fn react(
+        &self,
+        contact_id: i64,
+        message_id: String,
+        emoji: String,
+        now: i64,
+    ) -> Result<()> {
+        let id = unhex_id(&message_id)?;
+        Ok(self.lock().react(contact_id, &id, &emoji, now)?)
     }
 
     pub fn mark_read(&self, contact_id: i64, ids: Vec<String>, now: i64) -> Result<()> {

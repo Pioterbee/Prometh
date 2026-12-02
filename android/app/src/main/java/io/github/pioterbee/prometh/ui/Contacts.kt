@@ -130,7 +130,9 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
         ContactState.BLOCKED -> "Zablokowany"
         ContactState.ACTIVE -> when {
             c.renewingSession -> "Odnawianie szyfrowania…"
-            else -> last?.let { (if (it.outgoing) "Ty: " else "") + it.text } ?: "Brak wiadomości"
+            else -> last?.let {
+                (if (it.outgoing) "Ty: " else "") + (it.attachment?.let { a -> "📎 ${a.name}" } ?: it.text)
+            } ?: "Brak wiadomości"
         }
     }
 

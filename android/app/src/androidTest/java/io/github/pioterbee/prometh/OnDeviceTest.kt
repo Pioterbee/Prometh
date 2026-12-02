@@ -105,6 +105,44 @@ class OnDeviceTest {
     }
 
     @Test
+    fun fileAndReactionOnDevice() {
+        val a = PromethCore.open(freshDb("fa"), ByteArray(32) { 7 })
+        val b = PromethCore.open(freshDb("fb"), ByteArray(32) { 8 })
+        a.setProfile("Ania", "a.onion")
+        b.setProfile("Bartek", "b.onion")
+        val t = System.currentTimeMillis()
+        fun pump(from: PromethCore, to: PromethCore) {
+            repeat(50) {
+                val frames = from.dueFrames(t)
+                if (frames.isEmpty()) return
+                frames.forEach { f -> to.receiveFrame(f.bytes, t); from.frameSent(f.outboxId, t) }
+            }
+        }
+        val aInB = b.acceptInvite(a.createInvite(InviteKind.QR, qrInviteTtlMs(), t), t)
+        repeat(3) { pump(b, a); pump(a, b) }
+        val bInA = a.contacts().single().id
+
+        val bytes = ByteArray(200_000) { (it % 251).toByte() }
+        val src = File(context.cacheDir, "wysylany.bin").apply { writeBytes(bytes) }
+        val id = b.sendFile(aInB, src.path, "raport.pdf", "application/pdf", "Do podpisu", null, t)
+        repeat(10) { pump(b, a); pump(a, b) }
+
+        val got = a.messages(bInA).single { it.id == id }
+        assertEquals("raport.pdf", got.attachment!!.name)
+        assertTrue(got.attachment!!.complete)
+        val out = File(context.cacheDir, "odebrany.bin")
+        a.exportFile(id, out.path)
+        assertArrayEquals(bytes, out.readBytes())
+        assertEquals(MessageStatus.DELIVERED, b.messages(aInB).single { it.id == id }.status)
+
+        a.react(bInA, id, "👍", t)
+        pump(a, b)
+        assertEquals("👍", b.messages(aInB).single { it.id == id }.reactions.single().emoji)
+        a.close()
+        b.close()
+    }
+
+    @Test
     fun wrongDatabaseKeyIsDetected() {
         val path = freshDb("k")
         PromethCore.open(path, ByteArray(32) { 5 }).close()

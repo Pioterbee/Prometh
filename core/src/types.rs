@@ -22,6 +22,17 @@ pub const MAX_TEXT_CHARS: usize = 10_000;
 /// Maksymalna długość wiadomości w bajtach UTF-8 — musi zmieścić się w ramce 16 KiB.
 pub const MAX_TEXT_BYTES: usize = 15_000;
 
+/// Największy plik, jaki można wysłać (US-3.4): 100 MiB.
+pub const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
+/// Rozmiar fragmentu pliku — mieści się w ramce 16 KiB razem z narzutem Olm.
+pub const FILE_CHUNK_SIZE: usize = 12 * 1024;
+/// Ile fragmentów jednego pliku może jednocześnie czekać w kolejce wysyłki.
+pub const FILE_WINDOW: i64 = 32;
+/// Maksymalna długość podpisu pod plikiem.
+pub const MAX_CAPTION_CHARS: usize = 2000;
+/// Dozwolone reakcje (US-3.5).
+pub const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
 /// Po tylu dniach niedostarczona wiadomość jest oznaczana jako nieudana (US-4.1).
 pub const OUTBOX_EXPIRY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -142,6 +153,29 @@ pub struct Message {
     pub received_at: Option<i64>,
     pub status: MessageStatus,
     pub reply_to: Option<MessageId>,
+    /// Załącznik — dla wiadomości z plikiem; `text` jest wtedy podpisem.
+    pub attachment: Option<Attachment>,
+    /// Reakcje: moja i kontaktu.
+    pub reactions: Vec<Reaction>,
+}
+
+/// Plik dołączony do wiadomości.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub chunk_count: u32,
+    /// Fragmenty już wysłane (wychodzące) albo odebrane (przychodzące).
+    pub chunks_done: u32,
+    /// Plik kompletny i sprawdzony (przychodzące) / zapisany lokalnie (wychodzące).
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub from_me: bool,
 }
 
 /// Ramka do wysłania przez warstwę transportu.
@@ -212,6 +246,23 @@ pub enum Event {
     SessionRenewalRequested { contact_id: ContactId },
     /// Nasza sesja z kontaktem została odnowiona (po przywróceniu kopii).
     SessionRenewed { contact_id: ContactId },
+    /// Kontakt zapowiedział plik — fragmenty są w drodze.
+    FileOffered {
+        contact_id: ContactId,
+        message_id: MessageId,
+    },
+    /// Postęp odbioru pliku.
+    FileProgress {
+        contact_id: ContactId,
+        message_id: MessageId,
+        received: u32,
+        total: u32,
+    },
+    /// Kontakt dodał, zmienił lub usunął reakcję.
+    ReactionChanged {
+        contact_id: ContactId,
+        message_id: MessageId,
+    },
     /// Kontakt przeniósł konto na nowe urządzenie (US-6.4).
     ContactChangedDevice { contact_id: ContactId },
     /// Ta sama ramka lub wiadomość przyszła drugi raz — zignorowana.

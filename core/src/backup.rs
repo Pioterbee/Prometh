@@ -5,6 +5,9 @@
 //! tożsamość (konto Olm), profil, kontakty, historię rozmów, ustawienia oraz
 //! dodatkowe pliki od aplikacji (klucz adresu `.onion`, żeby adres się nie zmienił).
 //!
+//! Treści plików nie ma w kopii (mogłaby mieć setki MB) — wiadomość z plikiem
+//! wraca jako tekst z nazwą pliku i informacją, że pliku nie ma w kopii.
+//!
 //! Sesji Olm celowo **nie** ma w kopii: stan ratchetu z kopii byłby nieaktualny.
 //! Po przywróceniu rdzeń sam odnawia sesje ze wszystkimi kontaktami
 //! ([`Prometh::renew_session`]), a niedostarczone wiadomości wysyła ponownie.
@@ -186,9 +189,14 @@ impl Prometh {
         };
         let messages = {
             let mut stmt = conn.prepare(
-                "SELECT m.id, c.curve25519, m.outgoing, m.body, m.sent_at, m.received_at,
-                        m.status, m.reply_to
-                 FROM messages m JOIN contacts c ON c.id = m.contact_id ORDER BY m.rowid",
+                "SELECT m.id, c.curve25519, m.outgoing,
+                        CASE WHEN f.name IS NULL THEN m.body
+                             WHEN m.body = '' THEN '📎 ' || f.name || ' (pliku nie ma w kopii)'
+                             ELSE '📎 ' || f.name || ' (pliku nie ma w kopii): ' || m.body END,
+                        m.sent_at, m.received_at, m.status, m.reply_to
+                 FROM messages m JOIN contacts c ON c.id = m.contact_id
+                 LEFT JOIN files f ON f.message_id = m.id
+                 ORDER BY m.rowid",
             )?;
             let rows = stmt.query_map([], |r| {
                 let id: Vec<u8> = r.get(0)?;

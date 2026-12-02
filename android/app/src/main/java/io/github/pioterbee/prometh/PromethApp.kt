@@ -41,6 +41,8 @@ class PromethApp : Application() {
         super.onCreate()
         instance = this
         Notifications.createChannels(this)
+        // Odszyfrowane podglądy plików z poprzedniego uruchomienia — usuwamy.
+        Attachments.clearCache(this)
         openCore()
         ensureNetwork()
     }
@@ -140,6 +142,7 @@ class PromethApp : Application() {
         File(noBackupFilesDir, "tor").deleteRecursively()
         torCacheDir.deleteRecursively()
         DbKeyStore.destroy(this)
+        Attachments.clearCache(this)
         Prefs.clear(this)
         AppLock.clear(this)
         androidx.core.app.NotificationManagerCompat.from(this).cancelAll()
@@ -157,7 +160,16 @@ class PromethApp : Application() {
     }
 
     private val listener = object : NetListener {
+        @Volatile
+        private var lastProgressRefresh = 0L
+
         override fun onEvent(event: Event) {
+            // Fragmenty plików przychodzą setkami — odświeżamy ekran najwyżej 3 razy na sekundę.
+            if (event is Event.FileProgress) {
+                val t = System.currentTimeMillis()
+                if (t - lastProgressRefresh < 300) return
+                lastProgressRefresh = t
+            }
             main.post {
                 AppState.changed()
                 notifyAbout(event)
@@ -178,9 +190,15 @@ class PromethApp : Application() {
             is Event.MessageReceived -> {
                 if (AppState.openChatId == event.contactId && AppState.inForeground) return
                 val contact = runCatching { c.contact(event.contactId) }.getOrNull() ?: return
-                val text = runCatching {
-                    c.messages(event.contactId).lastOrNull { it.id == event.messageId }?.text
+                val m = runCatching {
+                    c.messages(event.contactId).lastOrNull { it.id == event.messageId }
                 }.getOrNull() ?: return
+                val att = m.attachment
+                val text = when {
+                    att == null -> m.text
+                    m.text.isBlank() -> "📎 ${att.name}"
+                    else -> "📎 ${att.name}: ${m.text}"
+                }
                 Notifications.message(this, event.contactId, contact.displayName, text)
             }
             is Event.ContactChangedDevice -> {
