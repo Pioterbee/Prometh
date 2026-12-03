@@ -133,6 +133,12 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
             }
 
             Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NearbySettings()
+                }
+            }
+
+            Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) { AppLockSettings() }
             }
 

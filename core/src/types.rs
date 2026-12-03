@@ -126,6 +126,45 @@ impl Contact {
     }
 }
 
+/// Droga, którą przeszła ramka (US-5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Route {
+    /// Przez internet, siecią Tor.
+    Tor,
+    /// Bezpośrednio przez Bluetooth.
+    Bluetooth,
+    /// Bezpośrednio przez wspólną sieć Wi-Fi (także hotspot bez internetu).
+    Wifi,
+}
+
+impl Route {
+    pub fn to_i64(self) -> i64 {
+        match self {
+            Route::Tor => 0,
+            Route::Bluetooth => 1,
+            Route::Wifi => 2,
+        }
+    }
+
+    pub fn from_i64(v: i64) -> Option<Self> {
+        match v {
+            0 => Some(Route::Tor),
+            1 => Some(Route::Bluetooth),
+            2 => Some(Route::Wifi),
+            _ => None,
+        }
+    }
+}
+
+/// Co ile zmienia się oznaczenie w pobliżu (żeby obcy nie mogli śledzić telefonu).
+pub const NEARBY_EPOCH_MS: i64 = 15 * 60 * 1000;
+
+/// Długość oznaczenia w pobliżu w bajtach.
+pub const NEARBY_TOKEN_LEN: usize = 8;
+
+/// Jak długo ważna jest wizytówka do dodania osoby w pobliżu (US-2.5).
+pub const NEARBY_CARD_TTL_MS: i64 = 5 * 60 * 1000;
+
 /// Status wiadomości.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageStatus {
@@ -185,6 +224,8 @@ pub struct Message {
     pub group_id: Option<GroupId>,
     /// Moja wiadomość grupowa: do ilu członków dotarła (US-8.3).
     pub deliveries: Option<Deliveries>,
+    /// Którą drogą wiadomość dotarła albo została wysłana (US-5.3).
+    pub route: Option<Route>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

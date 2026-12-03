@@ -1,13 +1,13 @@
 //! Silnik wymiany ramek — niezależny od Tora, więc testowalny na symulowanej sieci.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use prometh_core::{ContactId, Event, OutgoingFrame, Prometh};
+use prometh_core::{ContactId, Event, OutboxId, OutgoingFrame, Prometh, Route};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -67,10 +67,19 @@ impl NetStatus {
     }
 }
 
+/// Kontakt połączony bezpośrednio (Bluetooth, Wi-Fi).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NearbyPeer {
+    pub contact_id: ContactId,
+    pub route: Route,
+}
+
 /// Odbiorca powiadomień o zdarzeniach (nowe wiadomości, statusy).
 pub trait Listener: Send + Sync + 'static {
     fn on_event(&self, event: Event);
     fn on_status(&self, status: NetStatus);
+    /// Zmieniła się lista kontaktów połączonych bezpośrednio.
+    fn on_nearby(&self, _peers: Vec<NearbyPeer>) {}
 }
 
 /// Czas bieżący w ms od epoki.
@@ -106,8 +115,17 @@ fn event_contact(e: &Event) -> Option<ContactId> {
 /// Wymiana ramek między rdzeniem a strumieniami sieciowymi.
 pub struct Engine {
     core: SharedCore,
-    listener: Arc<dyn Listener>,
+    pub(crate) listener: Arc<dyn Listener>,
     flush: Notify,
+    /// Ramki właśnie wysyłane — żadna inna droga ich nie bierze (bez podwójnej wysyłki).
+    claimed: Mutex<HashSet<OutboxId>>,
+    /// Kontakty z otwartym łączem lokalnym: liczba łączy według drogi.
+    /// Ich ramki idą tym łączem, nie przez Tor (US-5.2).
+    pub(crate) local: Mutex<HashMap<ContactId, Vec<Route>>>,
+    /// Budzi nadawców na łączach lokalnych.
+    pub(crate) local_flush: Notify,
+    /// Wizytówka pokazywana osobom w pobliżu (US-2.5) — tylko gdy włączona widoczność.
+    pub(crate) visible_card: Mutex<Option<String>>,
     /// Limit na zestawienie połączenia (Tor potrafi potrzebować kilkudziesięciu sekund).
     pub connect_timeout: Duration,
     /// Limit na pojedynczą operację wejścia/wyjścia na otwartym połączeniu.
@@ -120,6 +138,10 @@ impl Engine {
             core,
             listener,
             flush: Notify::new(),
+            claimed: Mutex::new(HashSet::new()),
+            local: Mutex::new(HashMap::new()),
+            local_flush: Notify::new(),
+            visible_card: Mutex::new(None),
             connect_timeout: Duration::from_secs(90),
             io_timeout: Duration::from_secs(60),
         })
@@ -132,6 +154,73 @@ impl Engine {
     /// Prosi pętlę wysyłki o natychmiastowe przejrzenie kolejki.
     pub fn request_flush(&self) {
         self.flush.notify_one();
+        self.local_flush.notify_waiters();
+    }
+
+    /// Rezerwuje ramki do wysłania; zwraca tylko te, których nikt inny nie wysyła.
+    pub(crate) fn claim(&self, frames: Vec<OutgoingFrame>) -> Vec<OutgoingFrame> {
+        self.claim_up_to(frames, usize::MAX)
+    }
+
+    /// Jak [`Self::claim`], ale najwyżej `limit` ramek.
+    pub(crate) fn claim_up_to(
+        &self,
+        frames: Vec<OutgoingFrame>,
+        limit: usize,
+    ) -> Vec<OutgoingFrame> {
+        let mut c = self.claimed.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = Vec::new();
+        for f in frames {
+            if out.len() >= limit {
+                break;
+            }
+            if c.insert(f.outbox_id) {
+                out.push(f);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn release(&self, ids: impl IntoIterator<Item = OutboxId>) {
+        let mut c = self.claimed.lock().unwrap_or_else(|p| p.into_inner());
+        for id in ids {
+            c.remove(&id);
+        }
+    }
+
+    /// Kontakty połączone teraz bezpośrednio.
+    pub fn nearby(&self) -> Vec<NearbyPeer> {
+        let local = self.local.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<NearbyPeer> = local
+            .iter()
+            .filter_map(|(id, routes)| {
+                // Bluetooth i Wi-Fi naraz — pokazujemy Wi-Fi (szybsze).
+                let route = if routes.contains(&Route::Wifi) {
+                    Route::Wifi
+                } else {
+                    *routes.first()?
+                };
+                Some(NearbyPeer {
+                    contact_id: *id,
+                    route,
+                })
+            })
+            .collect();
+        out.sort_by_key(|p| p.contact_id);
+        out
+    }
+
+    fn is_local(&self, contact_id: ContactId) -> bool {
+        self.local
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&contact_id)
+            .is_some_and(|r| !r.is_empty())
+    }
+
+    /// Włącza (Some) albo wyłącza (None) widoczność dla osób w pobliżu (US-2.5).
+    pub fn set_visible_card(&self, card: Option<String>) {
+        *self.visible_card.lock().unwrap_or_else(|p| p.into_inner()) = card;
     }
 
     /// Obsługuje połączenie przychodzące: odbiera ramki i potwierdza każdą.
@@ -149,7 +238,7 @@ impl Engine {
                 Ok(Err(e)) => return Err(e),
                 Err(_) => return Err(io::ErrorKind::TimedOut.into()),
             };
-            let result = self.core().receive_frame(&frame, now_ms());
+            let result = self.core().receive_frame_via(&frame, Route::Tor, now_ms());
             match result {
                 Ok(event) => {
                     wire::write_ack(&mut s, true).await?;
@@ -176,6 +265,13 @@ impl Engine {
             Ok(f) => f,
             Err(_) => return 0,
         };
+        // Kontakty w pobliżu obsługuje łącze lokalne.
+        let frames: Vec<OutgoingFrame> = frames
+            .into_iter()
+            .filter(|f| !self.is_local(f.contact_id))
+            .collect();
+        let frames = self.claim(frames);
+        let ids: Vec<OutboxId> = frames.iter().map(|f| f.outbox_id).collect();
         // Grupowanie po adresie z zachowaniem kolejności nadania.
         let mut groups: BTreeMap<String, Vec<OutgoingFrame>> = BTreeMap::new();
         for f in frames {
@@ -184,7 +280,9 @@ impl Engine {
         let sends = groups
             .into_iter()
             .map(|(onion, frames)| self.send_group(connector, onion, frames));
-        futures::future::join_all(sends).await.into_iter().sum()
+        let sent = futures::future::join_all(sends).await.into_iter().sum();
+        self.release(ids);
+        sent
     }
 
     /// Wysyła ramki jednym połączeniem. Ramki idą strumieniowo (bez czekania
@@ -217,7 +315,9 @@ impl Engine {
             for f in &frames {
                 match timeout(self.io_timeout, wire::read_ack(&mut reader)).await {
                     Ok(Ok(true)) => {
-                        let _ = self.core().frame_sent(f.outbox_id, now_ms());
+                        let _ = self
+                            .core()
+                            .frame_sent_via(f.outbox_id, Route::Tor, now_ms());
                         acked += 1;
                     }
                     _ => break,

@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -287,6 +287,18 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<()> {
         }
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         result?;
+    }
+    if version < 6 && target >= 6 {
+        // v6: tryb lokalny (US-5.1–5.3, US-2.5). Klucz, z którego kontakt wylicza
+        // zmieniające się co 15 min oznaczenie w pobliżu, i droga każdej wiadomości.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE contacts ADD COLUMN nearby_key BLOB;
+             ALTER TABLE contacts ADD COLUMN nearby_sent INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE messages ADD COLUMN route INTEGER;
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
     }
     Ok(())
 }

@@ -249,6 +249,81 @@ class OnDeviceTest {
         assertArrayEquals(first, second)
     }
 
+    /** Gniazdo TCP → łącze lokalne rdzenia, jak w [LocalTransport]. */
+    private class TestLink(val socket: java.net.Socket) : io.github.pioterbee.prometh.core.LinkIo {
+        override fun write(data: ByteArray): Boolean = try {
+            socket.getOutputStream().write(data)
+            socket.getOutputStream().flush()
+            true
+        } catch (_: Exception) {
+            false
+        }
+        override fun close() { runCatching { socket.close() } }
+        override fun onCard(card: String) {}
+    }
+
+    private fun bridge(net: Network, socket: java.net.Socket, mode: io.github.pioterbee.prometh.core.LinkMode) {
+        val link = net.openLink(io.github.pioterbee.prometh.core.Route.WIFI, mode, TestLink(socket))
+        Thread {
+            val buf = ByteArray(16 * 1024)
+            try {
+                while (true) {
+                    val n = socket.getInputStream().read(buf)
+                    if (n < 0) break
+                    link.received(buf.copyOf(n))
+                }
+            } catch (_: Exception) {
+            } finally {
+                link.closed()
+            }
+        }.start()
+    }
+
+    /** Parowanie i wiadomość przez łącze lokalne (gniazdo TCP w telefonie), bez Tora. */
+    @Test
+    fun localLinkPairsAndDeliversOnDevice() {
+        val a = PromethCore.open(freshDb("la"), ByteArray(32) { 21 })
+        val b = PromethCore.open(freshDb("lb"), ByteArray(32) { 22 })
+        a.setProfile("Ania", "a.onion")
+        b.setProfile("Bartek", "b.onion")
+        val quiet = object : NetListener {
+            override fun onEvent(event: Event) {}
+            override fun onStatus(status: NetworkStatus) {}
+            override fun onNearby(peers: List<io.github.pioterbee.prometh.core.NearbyPeer>) {}
+        }
+        val dir = File(context.cacheDir, "local-test").apply { deleteRecursively(); mkdirs() }
+        val na = Network.start(a, File(dir, "a-state").path, File(dir, "a-cache").path, quiet)
+        val nb = Network.start(b, File(dir, "b-state").path, File(dir, "b-cache").path, quiet)
+
+        val t = System.currentTimeMillis()
+        val aInB = b.acceptInvite(a.createInvite(InviteKind.QR, qrInviteTtlMs(), t), t)
+        assertEquals(aInB, b.matchNearbyToken(a.nearbyToken(t), t))
+
+        val server = java.net.ServerSocket(0)
+        Thread { bridge(na, server.accept(), io.github.pioterbee.prometh.core.LinkMode.ACCEPT) }.start()
+        bridge(nb, java.net.Socket("127.0.0.1", server.localPort), io.github.pioterbee.prometh.core.LinkMode.CONTACT)
+
+        fun waitFor(what: String, f: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + 20_000
+            while (!f()) {
+                if (System.currentTimeMillis() > deadline) fail("Nie doczekano się: $what")
+                Thread.sleep(100)
+            }
+        }
+        waitFor("parowanie") { b.contact(aInB).state == ContactState.ACTIVE }
+        val id = b.sendText(aInB, "Bez internetu", null, System.currentTimeMillis())
+        nb.flush()
+        waitFor("dostarczenie") { b.messages(aInB).any { it.id == id && it.status == MessageStatus.DELIVERED } }
+        val got = a.messages(a.contacts().single().id).single()
+        assertEquals("Bez internetu", got.text)
+        assertEquals(io.github.pioterbee.prometh.core.Route.WIFI, got.route)
+        assertEquals(1, nb.nearby().size)
+
+        server.close()
+        na.stop(); nb.stop(); na.close(); nb.close()
+        a.close(); b.close()
+    }
+
     @Test
     fun torNetworkStartsAndReportsProgress() {
         val core = PromethCore.open(freshDb("net"), ByteArray(32) { 3 })
@@ -256,6 +331,7 @@ class OnDeviceTest {
         val listener = object : NetListener {
             override fun onEvent(event: Event) {}
             override fun onStatus(status: NetworkStatus) { statuses.add(status) }
+            override fun onNearby(peers: List<io.github.pioterbee.prometh.core.NearbyPeer>) {}
         }
         val dir = File(context.cacheDir, "tor-test").apply { deleteRecursively(); mkdirs() }
         val net = Network.start(core, File(dir, "state").path, File(dir, "cache").path, listener)

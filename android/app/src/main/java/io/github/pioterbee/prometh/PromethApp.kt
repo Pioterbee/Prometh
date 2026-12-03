@@ -13,7 +13,9 @@ import io.github.pioterbee.prometh.core.NetListener
 import io.github.pioterbee.prometh.core.Network
 import io.github.pioterbee.prometh.core.NetworkPhase
 import io.github.pioterbee.prometh.core.NetworkStatus
+import io.github.pioterbee.prometh.core.NearbyPeer
 import io.github.pioterbee.prometh.core.PromethCore
+import io.github.pioterbee.prometh.core.Route
 import java.io.File
 
 /** Adres używany, dopóki usługa Tor nie poda własnego adresu `.onion`. */
@@ -74,6 +76,7 @@ class PromethApp : Application() {
 
     @Synchronized
     private fun stopNetwork() {
+        LocalTransport.stop()
         network?.let {
             it.stop()
             it.close()
@@ -173,6 +176,14 @@ class PromethApp : Application() {
             main.post {
                 AppState.changed()
                 notifyAbout(event)
+            }
+        }
+
+        override fun onNearby(peers: List<NearbyPeer>) {
+            LocalTransport.linked = peers.map { it.contactId }.toSet()
+            main.post {
+                AppState.nearby = peers.associate { it.contactId to it.route }
+                AppState.changed()
             }
         }
 
@@ -284,6 +295,12 @@ object AppState {
     /** Grupa do otwarcia po dotknięciu powiadomienia. */
     var pendingGroupId by mutableStateOf<String?>(null)
 
+    /** Kontakty połączone teraz bezpośrednio (US-5.2): id → droga. */
+    var nearby by mutableStateOf<Map<Long, Route>>(emptyMap())
+
+    /** Wizytówki osób w pobliżu na ekranie „Dodaj osobę w pobliżu” (US-2.5). */
+    val nearbyCards = androidx.compose.runtime.mutableStateListOf<String>()
+
     fun changed() {
         revision++
     }
@@ -312,6 +329,13 @@ object Prefs {
 
     fun setSecureScreen(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("secure_screen", on).apply()
+    }
+
+    /** Łączność w pobliżu (Bluetooth, Wi-Fi) — domyślnie włączona. */
+    fun nearbyEnabled(context: Context): Boolean = prefs(context).getBoolean("nearby", true)
+
+    fun setNearbyEnabled(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("nearby", on).apply()
     }
 
     fun clear(context: Context) {

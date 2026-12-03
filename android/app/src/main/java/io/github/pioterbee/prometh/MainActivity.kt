@@ -52,13 +52,21 @@ class MainActivity : FragmentActivity() {
         if (AppLock.of(this).shouldLock(AppState.backgroundSince)) AppState.locked = true
         AppState.inForeground = true
         PromethApp.instance.flush()
+        main.removeCallbacks(stopNearby)
+        LocalTransport.start(this)
     }
 
     override fun onStop() {
         AppState.backgroundSince = System.currentTimeMillis()
         AppState.inForeground = false
+        // Łączność w pobliżu działa przy otwartej aplikacji (US-5.1) — z minutą zapasu
+        // na przełączenie się do innej aplikacji i z powrotem.
+        main.postDelayed(stopNearby, 60_000)
         super.onStop()
     }
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val stopNearby = Runnable { if (!AppState.inForeground) LocalTransport.stop() }
 
     private fun handle(intent: Intent?) {
         if (intent == null) return

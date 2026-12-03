@@ -296,7 +296,9 @@ impl Prometh {
             .ok_or_else(|| Error::Crypto("nie wygenerowano klucza".into()))?;
         self.account.mark_keys_as_published();
 
+        let nearby_key = Some(crate::nearby::my_key(&self.conn)?);
         let invite = Invite {
+            nearby_key,
             kind,
             ed25519: self.account.ed25519_key(),
             curve25519: self.account.curve25519_key(),
@@ -382,6 +384,7 @@ impl Prometh {
             onion: profile.onion,
             name: profile.name,
             invite_secret: invite.secret,
+            nearby_key: Some(crate::nearby::my_key(&self.conn)?),
         });
         let frame = self.seal(&mut session, &hello)?;
 
@@ -393,21 +396,24 @@ impl Prometh {
         let contact_id = if let Some(id) = group_member {
             tx.execute(
                 "UPDATE contacts SET onion = ?1, name = ?2, state = ?3, verified = verified OR ?4,
-                        reset_nonce = NULL, reset_requested_at = NULL
+                        reset_nonce = NULL, reset_requested_at = NULL,
+                        nearby_key = coalesce(?6, nearby_key), nearby_sent = 1
                  WHERE id = ?5",
                 params![
                     invite.onion,
                     invite.name,
                     ContactState::AwaitingAcceptance.to_i64(),
                     verified,
-                    id
+                    id,
+                    invite.nearby_key.as_ref().map(|k| &k[..])
                 ],
             )?;
             id
         } else {
             tx.execute(
-                "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at,
+                                       nearby_key, nearby_sent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
                 params![
                     &invite.curve25519.as_bytes()[..],
                     &invite.ed25519.as_bytes()[..],
@@ -415,7 +421,8 @@ impl Prometh {
                     invite.name,
                     ContactState::AwaitingAcceptance.to_i64(),
                     verified,
-                    now
+                    now,
+                    invite.nearby_key.as_ref().map(|k| &k[..])
                 ],
             )?;
             tx.last_insert_rowid()
@@ -942,10 +949,7 @@ impl Prometh {
     /// Ramki gotowe do wysłania teraz, w kolejności nadania.
     /// Najpierw oznacza jako nieudane wiadomości starsze niż 30 dni.
     pub fn due_frames(&mut self, now: i64) -> Result<Vec<OutgoingFrame>> {
-        self.expire_outbox(now)?;
-        self.purge_expired(now)?;
-        self.retry_stale_renewals(now)?;
-        self.materialize_file_chunks(now)?;
+        self.prepare_due(now)?;
         let mut stmt = self.conn.prepare(
             "SELECT o.id, o.contact_id, c.onion, o.frame FROM outbox o
              JOIN contacts c ON c.id = o.contact_id
@@ -961,6 +965,16 @@ impl Prometh {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Porządki przed pobraniem kolejki: wygasłe ramki i wiadomości, ponowienia
+    /// próśb o sesję, klucze w pobliżu, kolejne okno fragmentów plików.
+    pub(crate) fn prepare_due(&mut self, now: i64) -> Result<()> {
+        self.expire_outbox(now)?;
+        self.purge_expired(now)?;
+        self.retry_stale_renewals(now)?;
+        self.share_nearby_keys(now)?;
+        self.materialize_file_chunks(now)
     }
 
     /// Prośba o odnowienie sesji doszła, ale odpowiedzi brak (np. członek
@@ -1151,6 +1165,7 @@ impl Prometh {
             onion,
             name,
             invite_secret,
+            nearby_key,
         } = envelope.body
         else {
             return Err(RejectReason::ProtocolViolation);
@@ -1192,8 +1207,10 @@ impl Prometh {
                 params![&invite_secret[..]],
             )?;
             tx.execute(
-                "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                // Mój klucz w pobliżu był w zaproszeniu, jego — w powitaniu.
+                "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at,
+                                       nearby_key, nearby_sent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
                 params![
                     &frame.sender.as_bytes()[..],
                     &ed25519[..],
@@ -1201,7 +1218,8 @@ impl Prometh {
                     name,
                     state.to_i64(),
                     verified,
-                    now
+                    now,
+                    nearby_key.as_ref().map(|k| &k[..])
                 ],
             )?;
             let contact_id = tx.last_insert_rowid();
@@ -1541,6 +1559,13 @@ impl Prometh {
                 }
                 event
             }
+            Body::NearbyKey { key } => {
+                tx.execute(
+                    "UPDATE contacts SET nearby_key = ?1 WHERE id = ?2",
+                    params![&key[..], contact_id],
+                )?;
+                Event::Duplicate
+            }
             Body::GroupLeave { group_id } => {
                 groups::receive_leave(&tx, &me_keys, contact_id, group_id, now)?
             }
@@ -1550,6 +1575,7 @@ impl Prometh {
                 onion,
                 name,
                 invite_secret,
+                nearby_key,
             } if replaced && state == ContactState::GroupOnly => {
                 // Członek grupy dodaje mnie do kontaktów moim zaproszeniem.
                 let checked = one_time_key.ok_or(RejectReason::BadHello).and_then(|otk| {
@@ -1588,9 +1614,17 @@ impl Prometh {
                     InviteKind::Link => (ContactState::PendingApproval, false),
                 };
                 tx.execute(
-                    "UPDATE contacts SET state = ?1, verified = verified OR ?2, onion = ?3, name = ?4
+                    "UPDATE contacts SET state = ?1, verified = verified OR ?2, onion = ?3, name = ?4,
+                            nearby_key = coalesce(?6, nearby_key), nearby_sent = 1
                      WHERE id = ?5",
-                    params![new_state.to_i64(), qr, onion, name, contact_id],
+                    params![
+                        new_state.to_i64(),
+                        qr,
+                        onion,
+                        name,
+                        contact_id,
+                        nearby_key.as_ref().map(|k| &k[..])
+                    ],
                 )?;
                 if qr {
                     let accept = session.encrypt(Envelope::new(Body::Accept).to_bytes()?)?;
@@ -1653,7 +1687,8 @@ impl Prometh {
         )?;
         let tx = self.conn.transaction()?;
         tx.execute(
-            "UPDATE contacts SET reset_nonce = ?1, reset_requested_at = ?2 WHERE id = ?3",
+            "UPDATE contacts SET reset_nonce = ?1, reset_requested_at = ?2, nearby_sent = 0
+             WHERE id = ?3",
             params![&nonce[..], now, contact_id],
         )?;
         tx.execute(
@@ -1855,6 +1890,11 @@ impl Prometh {
             let frame = Frame::olm(me, session.encrypt(body.to_bytes()?)?).encode()?;
             Self::enqueue(tx, contact_id, Some(&id), &frame, now, false)?;
         }
+        // Klucz w pobliżu wysłany starą sesją byłby nieczytelny — wyślemy go ponownie.
+        tx.execute(
+            "UPDATE contacts SET nearby_sent = 0 WHERE id = ?1",
+            params![contact_id],
+        )?;
         // Grupy: stan od administratora i zaległe wiadomości grupowe.
         groups::requeue(tx, me_keys, pickle_key, contact_id, session, now)?;
         Self::save_session(tx, pickle_key, contact_id, session)?;
@@ -1896,7 +1936,8 @@ impl Prometh {
                          ELSE f.received_chunks END,
                     m.kind, m.expire_at, m.group_id,
                     (SELECT count(*) FROM group_deliveries d WHERE d.message_id = m.id AND d.status > 0),
-                    (SELECT count(*) FROM group_deliveries d WHERE d.message_id = m.id)
+                    (SELECT count(*) FROM group_deliveries d WHERE d.message_id = m.id),
+                    m.route
              FROM messages m LEFT JOIN files f ON f.message_id = m.id
              WHERE {filter} ORDER BY m.sent_at, m.rowid"
         ))?;
@@ -1951,6 +1992,7 @@ impl Prometh {
                 expires_at: r.get(15)?,
                 group_id,
                 deliveries,
+                route: r.get::<_, Option<i64>>(19)?.and_then(Route::from_i64),
             })
         })?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
