@@ -28,6 +28,7 @@ mod disappearing;
 mod error;
 mod files;
 mod frame;
+mod groups;
 mod invite;
 mod messenger;
 mod protocol;
@@ -43,7 +44,7 @@ pub use files::sanitize_file_name;
 pub use frame::{FRAME_SIZES, MAX_PAYLOAD};
 pub use invite::{Invite, InviteKind, INVITE_PREFIX};
 pub use messenger::Prometh;
-pub use protocol::{MessageId, PROTOCOL_VERSION};
+pub use protocol::{GroupMemberWire, MessageId, PROTOCOL_VERSION};
 pub use search::fold as fold_for_search;
 pub use types::*;
 

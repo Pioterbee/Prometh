@@ -62,7 +62,7 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Kontakt") },
+                title = { Text(if (contact.state == ContactState.GROUP_ONLY) "Członek grupy" else "Kontakt") },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
@@ -86,6 +86,15 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                         )
                     }
                 }
+            }
+
+            if (contact.state == ContactState.GROUP_ONLY) {
+                Text(
+                    "Tę osobę przedstawił administrator grupy — nie ma jej w Twoich kontaktach. " +
+                        "Porównajcie numer bezpieczeństwa, żeby mieć pewność, że to naprawdę ona. " +
+                        "Żeby pisać prywatnie, dodajcie się do kontaktów kodem QR.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             // Numer bezpieczeństwa (US-2.3)
@@ -172,7 +181,9 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Zablokuj") }
             }
-            if (contact.state == ContactState.ACTIVE && !contact.renewingSession) {
+            if ((contact.state == ContactState.ACTIVE || contact.state == ContactState.GROUP_ONLY) &&
+                !contact.renewingSession
+            ) {
                 OutlinedButton(
                     onClick = { mutate { core.renewSession(contactId, now()) }.onFailure { error = it.userMessage() } },
                     modifier = Modifier.fillMaxWidth(),
@@ -183,8 +194,10 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
-                Text("Usuń kontakt", color = MaterialTheme.colorScheme.error)
+            if (contact.state != ContactState.GROUP_ONLY) {
+                OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Usuń kontakt", color = MaterialTheme.colorScheme.error)
+                }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
@@ -194,7 +207,12 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Usunąć ${contact.displayName}?") },
-            text = { Text("Sesja szyfrowania zostanie usunięta. Czy zachować historię rozmowy?") },
+            text = {
+                Text(
+                    "Sesja szyfrowania zostanie usunięta. Czy zachować historię rozmowy?\n\n" +
+                        "Jeśli jesteście razem w grupie, ta osoba zostanie w niej jako członek grupy.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false

@@ -76,6 +76,61 @@ class OnDeviceTest {
         b.close()
     }
 
+    /** Wymienia ramki między rdzeniami (po adresie onion), aż nic nie zostanie. */
+    private fun pump(cores: Map<String, PromethCore>, start: Long): Long {
+        var t = start
+        repeat(4) {
+            do {
+                var sent = 0
+                for (from in cores.values) {
+                    for (f in from.dueFrames(t)) {
+                        cores.getValue(f.onion).receiveFrame(f.bytes, t)
+                        from.frameSent(f.outboxId, t)
+                        sent++
+                    }
+                }
+                t += 1
+            } while (sent > 0)
+            t += 2 * 60 * 1000 + 1 // ponowienie próśb o sesję
+        }
+        return t
+    }
+
+    @Test
+    fun groupOfStrangersOnDevice() {
+        val a = PromethCore.open(freshDb("ga"), ByteArray(32) { 11 })
+        val b = PromethCore.open(freshDb("gb"), ByteArray(32) { 12 })
+        val c = PromethCore.open(freshDb("gc"), ByteArray(32) { 13 })
+        a.setProfile("Ania", "a.onion")
+        b.setProfile("Bartek", "b.onion")
+        c.setProfile("Celina", "c.onion")
+        val net = mapOf("a.onion" to a, "b.onion" to b, "c.onion" to c)
+        var t = System.currentTimeMillis()
+        b.acceptInvite(a.createInvite(InviteKind.QR, qrInviteTtlMs(), t), t)
+        c.acceptInvite(a.createInvite(InviteKind.QR, qrInviteTtlMs(), t), t)
+        t = pump(net, t)
+        val ids = a.contacts().map { it.id }
+        assertEquals(2, ids.size)
+
+        val g = a.createGroup("Wycieczka", ids, t)
+        t = pump(net, t)
+        assertEquals("Wycieczka", b.groups().single().name)
+        assertTrue(b.groupMembers(g).single { it.name == "Celina" }.let { !it.isContact && it.connected })
+
+        val id = b.sendGroupText(g, "Cześć wszystkim", null, t)
+        t = pump(net, t)
+        assertEquals("Cześć wszystkim", c.groupMessages(g).last().text)
+        val mine = b.groupMessages(g).single { it.id == id }
+        assertEquals(2u, mine.deliveredTo)
+        assertEquals(2u, mine.recipients)
+        assertEquals(1u, a.group(g).unread)
+        assertEquals(1, b.contacts().size) // Celina tylko w grupie
+
+        a.close()
+        b.close()
+        c.close()
+    }
+
     @Test
     fun backupAndRestoreOnDevice() {
         val a = PromethCore.open(freshDb("bak-a"), ByteArray(32) { 4 })

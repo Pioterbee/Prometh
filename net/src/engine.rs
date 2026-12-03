@@ -94,9 +94,12 @@ fn event_contact(e: &Event) -> Option<ContactId> {
         | Event::ContactChangedDevice { contact_id }
         | Event::FileOffered { contact_id, .. }
         | Event::ReactionChanged { contact_id, .. }
-        | Event::DisappearingChanged { contact_id, .. } => Some(*contact_id),
+        | Event::DisappearingChanged { contact_id, .. }
+        | Event::GroupMessageReceived { contact_id, .. } => Some(*contact_id),
         // Fragmenty plików przychodzą setkami — nie ruszamy przy każdym kolejki.
         Event::FileProgress { .. } | Event::Duplicate | Event::Rejected(_) => None,
+        // Zmiana grupy nie dotyczy jednego kontaktu.
+        Event::GroupChanged { .. } | Event::GroupRemoved { .. } => None,
     }
 }
 

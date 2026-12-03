@@ -21,6 +21,7 @@ use crate::disappearing;
 use crate::error::{Error, Result};
 use crate::files;
 use crate::frame::{Frame, Payload};
+use crate::groups::{self, Me};
 use crate::invite::{Invite, InviteKind};
 use crate::protocol::{
     control_signed_message, hello_signed_message, Body, Control, ControlBody, Envelope, MessageId,
@@ -49,7 +50,7 @@ pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
-fn validate_name(name: &str) -> Result<String> {
+pub(crate) fn validate_name(name: &str) -> Result<String> {
     let name = name.trim();
     let chars = name.chars().count();
     if chars == 0 || chars > MAX_NAME_CHARS {
@@ -61,6 +62,53 @@ fn validate_name(name: &str) -> Result<String> {
 fn backoff_ms(attempts: i64) -> i64 {
     let idx = (attempts.max(1) - 1) as usize;
     RETRY_DELAYS_MS[idx.min(RETRY_DELAYS_MS.len() - 1)]
+}
+
+/// Sprawdza powitanie z zaproszenia: zaproszenie musi istnieć, być nieużyte,
+/// ważne i pasować do klucza jednorazowego, a podpis wiązać klucz Ed25519
+/// z kluczem Curve25519 nadawcy. Zwraca rodzaj zaproszenia i nazwę.
+#[allow(clippy::too_many_arguments)]
+fn check_hello(
+    conn: &Connection,
+    sender: Curve25519PublicKey,
+    one_time_key: Curve25519PublicKey,
+    ed25519: &[u8; 32],
+    signature: &[u8],
+    onion: &str,
+    name: &str,
+    invite_secret: &[u8; 16],
+    now: i64,
+) -> std::result::Result<(InviteKind, String), RejectReason> {
+    let invite: Option<(Vec<u8>, i64, i64, bool)> = conn
+        .query_row(
+            "SELECT one_time_key, kind, expires_at, used FROM invites WHERE secret = ?1",
+            params![&invite_secret[..]],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|_| RejectReason::ProtocolViolation)?;
+    let Some((otk, kind, expires_at, used)) = invite else {
+        return Err(RejectReason::BadHello);
+    };
+    if otk.as_slice() != one_time_key.as_bytes() {
+        return Err(RejectReason::BadHello);
+    }
+    if used || expires_at < now {
+        return Err(RejectReason::InviteExpired);
+    }
+    let kind = InviteKind::from_u8(kind as u8).ok_or(RejectReason::BadHello)?;
+    let ed = Ed25519PublicKey::from_slice(ed25519).map_err(|_| RejectReason::BadHello)?;
+    let sig = Ed25519Signature::from_slice(signature).map_err(|_| RejectReason::BadHello)?;
+    ed.verify(
+        &hello_signed_message(&sender.to_bytes(), ed25519, onion, invite_secret),
+        &sig,
+    )
+    .map_err(|_| RejectReason::BadHello)?;
+    let name = validate_name(name).map_err(|_| RejectReason::BadHello)?;
+    if onion.is_empty() || onion.len() > 128 {
+        return Err(RejectReason::BadHello);
+    }
+    Ok((kind, name))
 }
 
 impl Prometh {
@@ -100,6 +148,13 @@ impl Prometh {
 
     pub(crate) fn account(&self) -> &Account {
         &self.account
+    }
+
+    pub(crate) fn me_keys(&self) -> Me {
+        Me {
+            curve: self.account.curve25519_key(),
+            ed: self.account.ed25519_key(),
+        }
     }
 
     fn open_inner(path: &Path, db_key: &[u8; 32], with_account: Option<Account>) -> Result<Self> {
@@ -290,9 +345,18 @@ impl Prometh {
         if invite.curve25519 == self.account.curve25519_key() {
             return Err(Error::OwnInvite);
         }
-        if self.contact_id_by_key(&invite.curve25519)?.is_some() {
-            return Err(Error::ContactExists);
-        }
+        // Członek grupy, którego znam tylko z grupy, może zostać kontaktem.
+        let group_member = match self.contact_id_by_key(&invite.curve25519)? {
+            Some(id) => {
+                let c = self.contact(id)?;
+                let (ed, _) = self.contact_keys(id)?;
+                if c.state != ContactState::GroupOnly || ed != invite.ed25519 {
+                    return Err(Error::ContactExists);
+                }
+                Some(id)
+            }
+            None => None,
+        };
         let profile = self.profile()?;
         if profile.name.is_empty() || profile.onion.is_empty() {
             return Err(Error::InvalidContactState("najpierw ustaw profil"));
@@ -324,24 +388,52 @@ impl Prometh {
         // Kod QR zeskanowany osobiście = klucze sprawdzone na miejscu.
         let verified = invite.kind == InviteKind::Qr;
 
+        let me_keys = self.me_keys();
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                &invite.curve25519.as_bytes()[..],
-                &invite.ed25519.as_bytes()[..],
-                invite.onion,
-                invite.name,
-                ContactState::AwaitingAcceptance.to_i64(),
-                verified,
-                now
-            ],
-        )?;
-        let contact_id = tx.last_insert_rowid();
+        let contact_id = if let Some(id) = group_member {
+            tx.execute(
+                "UPDATE contacts SET onion = ?1, name = ?2, state = ?3, verified = verified OR ?4,
+                        reset_nonce = NULL, reset_requested_at = NULL
+                 WHERE id = ?5",
+                params![
+                    invite.onion,
+                    invite.name,
+                    ContactState::AwaitingAcceptance.to_i64(),
+                    verified,
+                    id
+                ],
+            )?;
+            id
+        } else {
+            tx.execute(
+                "INSERT INTO contacts (curve25519, ed25519, onion, name, state, verified, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    &invite.curve25519.as_bytes()[..],
+                    &invite.ed25519.as_bytes()[..],
+                    invite.onion,
+                    invite.name,
+                    ContactState::AwaitingAcceptance.to_i64(),
+                    verified,
+                    now
+                ],
+            )?;
+            tx.last_insert_rowid()
+        };
         Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
         // Powitanie wychodzi od razu, nawet przed akceptacją.
         Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
+        if group_member.is_some() {
+            // Nowa sesja zastępuje dotychczasową — zaległe wiadomości grupowe od nowa.
+            Self::requeue_pending(
+                &tx,
+                &self.pickle_key,
+                &me_keys,
+                contact_id,
+                &mut session,
+                now,
+            )?;
+        }
         tx.commit()?;
         Ok(contact_id)
     }
@@ -379,13 +471,17 @@ impl Prometh {
     const CONTACT_COLUMNS: &'static str =
         "id, name, local_name, onion, state, verified, created_at, last_seen, reset_nonce IS NOT NULL, disappear_secs";
 
-    /// Wszystkie kontakty, alfabetycznie.
+    /// Wszystkie kontakty, alfabetycznie. Bez członków grup, których nie dodałem.
     pub fn contacts(&self) -> Result<Vec<Contact>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {} FROM contacts ORDER BY coalesce(local_name, name) COLLATE NOCASE",
+            "SELECT {} FROM contacts WHERE state != ?1
+             ORDER BY coalesce(local_name, name) COLLATE NOCASE",
             Self::CONTACT_COLUMNS
         ))?;
-        let rows = stmt.query_map([], Self::row_to_contact)?;
+        let rows = stmt.query_map(
+            params![ContactState::GroupOnly.to_i64()],
+            Self::row_to_contact,
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -527,6 +623,34 @@ impl Prometh {
     /// archiwum bez sesji (US-2.6).
     pub fn delete_contact(&mut self, id: ContactId, keep_history: bool) -> Result<()> {
         let tx = self.conn.transaction()?;
+        let in_groups: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM group_members WHERE contact_id = ?1)
+                 OR EXISTS (SELECT 1 FROM messages WHERE contact_id = ?1 AND group_id IS NOT NULL)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if !keep_history && in_groups {
+            // Osoba zostaje w moich grupach jako członek „tylko z grupy”:
+            // znika rozmowa 1:1, grupy działają dalej.
+            let n = tx.execute(
+                "UPDATE contacts SET state = ?1, local_name = NULL, disappear_secs = 0 WHERE id = ?2",
+                params![ContactState::GroupOnly.to_i64(), id],
+            )?;
+            if n == 0 {
+                return Err(Error::ContactNotFound);
+            }
+            tx.execute(
+                "DELETE FROM outbox WHERE contact_id = ?1 AND message_id IN
+                     (SELECT id FROM messages WHERE contact_id = ?1 AND group_id IS NULL)",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM messages WHERE contact_id = ?1 AND group_id IS NULL",
+                params![id],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
         if keep_history {
             let n = tx.execute(
                 "UPDATE contacts SET state = ?1 WHERE id = ?2",
@@ -660,6 +784,9 @@ impl Prometh {
             ContactState::Blocked => {
                 return Err(Error::InvalidContactState("kontakt jest zablokowany"))
             }
+            ContactState::GroupOnly => {
+                return Err(Error::InvalidContactState("to członek grupy, nie kontakt"))
+            }
         };
 
         let id: MessageId = random_bytes()?;
@@ -729,11 +856,22 @@ impl Prometh {
 
     /// Ponawia wiadomość oznaczoną jako nieudana (US-4.1).
     pub fn retry_failed(&mut self, message_id: &MessageId, now: i64) -> Result<()> {
+        let group: Option<Option<Vec<u8>>> = self
+            .conn
+            .query_row(
+                "SELECT group_id FROM messages WHERE id = ?1 AND outgoing = 1 AND status = ?2",
+                params![&message_id[..], MessageStatus::Failed.to_i64()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(Some(_)) = group {
+            return self.retry_group_message(message_id, now);
+        }
         let (contact_id, text, reply_to, status): (ContactId, String, Option<Vec<u8>>, i64) = self
             .conn
             .query_row(
                 "SELECT contact_id, body, reply_to, status FROM messages
-                 WHERE id = ?1 AND outgoing = 1",
+                 WHERE id = ?1 AND outgoing = 1 AND group_id IS NULL",
                 params![&message_id[..]],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
@@ -806,6 +944,7 @@ impl Prometh {
     pub fn due_frames(&mut self, now: i64) -> Result<Vec<OutgoingFrame>> {
         self.expire_outbox(now)?;
         self.purge_expired(now)?;
+        self.retry_stale_renewals(now)?;
         self.materialize_file_chunks(now)?;
         let mut stmt = self.conn.prepare(
             "SELECT o.id, o.contact_id, c.onion, o.frame FROM outbox o
@@ -822,6 +961,44 @@ impl Prometh {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Prośba o odnowienie sesji doszła, ale odpowiedzi brak (np. członek
+    /// grupy jeszcze nie wiedział, kim jesteśmy) — ponawiamy ją co jakiś czas.
+    fn retry_stale_renewals(&mut self, now: i64) -> Result<()> {
+        let stale: Vec<(ContactId, Vec<u8>)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, reset_nonce FROM contacts c
+                 WHERE reset_nonce IS NOT NULL AND state != ?1
+                   AND coalesce(reset_requested_at, 0) < ?2
+                   AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.contact_id = c.id)",
+            )?;
+            let rows = stmt.query_map(
+                params![ContactState::Blocked.to_i64(), now - RENEWAL_RETRY_MS],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (contact_id, nonce) in stale {
+            let Ok(nonce) = <[u8; 16]>::try_from(nonce.as_slice()) else {
+                continue;
+            };
+            let frame = self.control_frame(
+                contact_id,
+                &ControlBody::ResetRequest {
+                    nonce,
+                    sent_at: now,
+                },
+            )?;
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "UPDATE contacts SET reset_requested_at = ?1 WHERE id = ?2",
+                params![now, contact_id],
+            )?;
+            Self::enqueue(&tx, contact_id, None, &frame, now, false)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     fn expire_outbox(&mut self, now: i64) -> Result<()> {
@@ -979,39 +1156,17 @@ impl Prometh {
             return Err(RejectReason::ProtocolViolation);
         };
 
-        // Zaproszenie: musi istnieć, być nieużyte, ważne i pasować do klucza jednorazowego.
-        let invite: Option<(Vec<u8>, i64, i64, bool)> = self
-            .conn
-            .query_row(
-                "SELECT one_time_key, kind, expires_at, used FROM invites WHERE secret = ?1",
-                params![&invite_secret[..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(|e| db(e.into()))?;
-        let Some((otk, kind, expires_at, used)) = invite else {
-            return Err(RejectReason::BadHello);
-        };
-        if otk.as_slice() != one_time_key.as_bytes() {
-            return Err(RejectReason::BadHello);
-        }
-        if used || expires_at < now {
-            return Err(RejectReason::InviteExpired);
-        }
-        let kind = InviteKind::from_u8(kind as u8).ok_or(RejectReason::BadHello)?;
-
-        // Podpis wiąże klucz Ed25519 z kluczem Curve25519 z ramki.
-        let ed = Ed25519PublicKey::from_slice(&ed25519).map_err(|_| RejectReason::BadHello)?;
-        let sig = Ed25519Signature::from_slice(&signature).map_err(|_| RejectReason::BadHello)?;
-        ed.verify(
-            &hello_signed_message(&frame.sender.to_bytes(), &ed25519, &onion, &invite_secret),
-            &sig,
-        )
-        .map_err(|_| RejectReason::BadHello)?;
-        let name = validate_name(&name).map_err(|_| RejectReason::BadHello)?;
-        if onion.is_empty() || onion.len() > 128 {
-            return Err(RejectReason::BadHello);
-        }
+        let (kind, name) = check_hello(
+            &self.conn,
+            frame.sender,
+            one_time_key,
+            &ed25519,
+            &signature,
+            &onion,
+            &name,
+            &invite_secret,
+            now,
+        )?;
 
         let mut session = created.session;
         let (state, verified) = match kind {
@@ -1126,6 +1281,12 @@ impl Prometh {
         };
 
         let account_pickle = replaced.then(|| self.account.pickle().encrypt(&self.pickle_key));
+        let me_keys = self.me_keys();
+        let one_time_key = match message {
+            OlmMessage::PreKey(p) => Some(p.one_time_key()),
+            OlmMessage::Normal(_) => None,
+        };
+        let mut renew_after = Vec::new();
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE contacts SET last_seen = ?1 WHERE id = ?2",
@@ -1139,13 +1300,13 @@ impl Prometh {
             // Nowa sesja: wcześniejsze ramki dla tego kontaktu są nie do odczytania
             // — szyfrujemy oczekujące wiadomości od nowa.
             tx.execute(
-                "UPDATE contacts SET reset_nonce = NULL WHERE id = ?1",
+                "UPDATE contacts SET reset_nonce = NULL, reset_requested_at = NULL WHERE id = ?1",
                 params![contact_id],
             )?;
             Self::requeue_pending(
                 &tx,
                 &self.pickle_key,
-                self.account.curve25519_key(),
+                &me_keys,
                 contact_id,
                 &mut session,
                 now,
@@ -1156,8 +1317,19 @@ impl Prometh {
         // uwierzytelniona wiadomość od niego oznacza akceptację — także gdy
         // `Accept` dotrze później niż pierwsza wiadomość.
         let mut state = contact.state;
+        // Wiadomości grupowe nie są akceptacją — członek grupy może pisać w grupie
+        // także wtedy, gdy nie przyjął jeszcze mojego zaproszenia do kontaktów.
         let implicit_accept = state == ContactState::AwaitingAcceptance
-            && !matches!(envelope.body, Body::Hello { .. } | Body::Reset);
+            && matches!(
+                envelope.body,
+                Body::Accept
+                    | Body::Text { .. }
+                    | Body::Read { .. }
+                    | Body::FileOffer { .. }
+                    | Body::FileChunk { .. }
+                    | Body::Reaction { .. }
+                    | Body::SetDisappearing { .. }
+            );
         if implicit_accept {
             tx.execute(
                 "UPDATE contacts SET state = ?1 WHERE id = ?2",
@@ -1243,6 +1415,7 @@ impl Prometh {
                         params![&id[..], contact_id],
                     )?;
                 }
+                groups::delivered(&tx, contact_id, &ids)?;
                 Event::Delivered { contact_id, ids }
             }
             Body::Read { ids } => {
@@ -1314,10 +1487,118 @@ impl Prometh {
                 return Ok(Event::Rejected(RejectReason::ProtocolViolation));
             }
             Body::Reset => {
-                if replaced {
+                // Członek grupy zakłada z nami pierwszą sesję — to nie zmiana urządzenia.
+                if replaced && state != ContactState::GroupOnly {
                     Event::ContactChangedDevice { contact_id }
                 } else {
                     Event::Duplicate
+                }
+            }
+            Body::GroupUpdate {
+                group_id,
+                version,
+                name,
+                members,
+            } => {
+                let outcome = groups::receive_update(
+                    &tx, &me_keys, contact_id, group_id, version, name, members, now,
+                )?;
+                if matches!(outcome.event, Event::Rejected(_)) {
+                    drop(tx);
+                    if replaced {
+                        self.reload_account()?;
+                    }
+                    return Ok(outcome.event);
+                }
+                renew_after = outcome.renew;
+                outcome.event
+            }
+            Body::GroupText {
+                group_id,
+                id,
+                sent_at,
+                text,
+                reply_to,
+            } => {
+                let event = groups::receive_text(
+                    &tx,
+                    &me_keys,
+                    &mut session,
+                    contact_id,
+                    group_id,
+                    id,
+                    sent_at,
+                    text,
+                    reply_to,
+                    now,
+                )?;
+                if matches!(event, Event::Rejected(_)) {
+                    drop(tx);
+                    if replaced {
+                        self.reload_account()?;
+                    }
+                    return Ok(event);
+                }
+                event
+            }
+            Body::GroupLeave { group_id } => {
+                groups::receive_leave(&tx, &me_keys, contact_id, group_id, now)?
+            }
+            Body::Hello {
+                ed25519,
+                signature,
+                onion,
+                name,
+                invite_secret,
+            } if replaced && state == ContactState::GroupOnly => {
+                // Członek grupy dodaje mnie do kontaktów moim zaproszeniem.
+                let checked = one_time_key.ok_or(RejectReason::BadHello).and_then(|otk| {
+                    check_hello(
+                        &tx,
+                        frame.sender,
+                        otk,
+                        &ed25519,
+                        &signature,
+                        &onion,
+                        &name,
+                        &invite_secret,
+                        now,
+                    )
+                });
+                let stored_ed = Self::contact_keys_tx(&tx, contact_id)?;
+                let (kind, name) = match checked {
+                    Ok(v) if stored_ed.as_bytes() == &ed25519 => v,
+                    Ok(_) => {
+                        drop(tx);
+                        self.reload_account()?;
+                        return Ok(Event::Rejected(RejectReason::BadHello));
+                    }
+                    Err(reason) => {
+                        drop(tx);
+                        self.reload_account()?;
+                        return Ok(Event::Rejected(reason));
+                    }
+                };
+                tx.execute(
+                    "UPDATE invites SET used = 1 WHERE secret = ?1",
+                    params![&invite_secret[..]],
+                )?;
+                let (new_state, qr) = match kind {
+                    InviteKind::Qr => (ContactState::Active, true),
+                    InviteKind::Link => (ContactState::PendingApproval, false),
+                };
+                tx.execute(
+                    "UPDATE contacts SET state = ?1, verified = verified OR ?2, onion = ?3, name = ?4
+                     WHERE id = ?5",
+                    params![new_state.to_i64(), qr, onion, name, contact_id],
+                )?;
+                if qr {
+                    let accept = session.encrypt(Envelope::new(Body::Accept).to_bytes()?)?;
+                    let accept = Frame::olm(self.account.curve25519_key(), accept).encode()?;
+                    Self::enqueue(&tx, contact_id, None, &accept, now, false)?;
+                    Event::ContactAdded { contact_id }
+                } else {
+                    Event::ContactRequest { contact_id }
                 }
             }
             Body::Hello { .. } => {
@@ -1331,7 +1612,23 @@ impl Prometh {
         Self::save_session(&tx, &self.pickle_key, contact_id, &session)?;
         Self::mark_seen(&tx, hash, now)?;
         tx.commit()?;
+        // Nowi członkowie grupy, z którymi to my zakładamy sesję.
+        for id in renew_after {
+            self.renew_session(id, now)?;
+        }
         Ok(event)
+    }
+
+    fn contact_keys_tx(tx: &Transaction, id: ContactId) -> Result<Ed25519PublicKey> {
+        let ed: Vec<u8> = tx.query_row(
+            "SELECT ed25519 FROM contacts WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        Ed25519PublicKey::from_slice(
+            &<[u8; 32]>::try_from(ed.as_slice()).map_err(|_| Error::Encoding("klucz".into()))?,
+        )
+        .map_err(|e| Error::Crypto(e.to_string()))
     }
 
     // ------------------------------------------------------------------
@@ -1356,8 +1653,8 @@ impl Prometh {
         )?;
         let tx = self.conn.transaction()?;
         tx.execute(
-            "UPDATE contacts SET reset_nonce = ?1 WHERE id = ?2",
-            params![&nonce[..], contact_id],
+            "UPDATE contacts SET reset_nonce = ?1, reset_requested_at = ?2 WHERE id = ?3",
+            params![&nonce[..], now, contact_id],
         )?;
         tx.execute(
             "DELETE FROM sessions WHERE contact_id = ?1",
@@ -1471,9 +1768,11 @@ impl Prometh {
                 )?;
                 // Pierwsza wiadomość nowej sesji mówi kontaktowi o zmianie urządzenia.
                 let reset = self.seal(&mut session, &Envelope::new(Body::Reset))?;
+                let me_keys = self.me_keys();
                 let tx = self.conn.transaction()?;
                 tx.execute(
-                    "UPDATE contacts SET reset_nonce = NULL, last_seen = ?1 WHERE id = ?2",
+                    "UPDATE contacts SET reset_nonce = NULL, reset_requested_at = NULL, last_seen = ?1
+                     WHERE id = ?2",
                     params![now, contact_id],
                 )?;
                 tx.execute(
@@ -1484,7 +1783,7 @@ impl Prometh {
                 Self::requeue_pending(
                     &tx,
                     &self.pickle_key,
-                    self.account.curve25519_key(),
+                    &me_keys,
                     contact_id,
                     &mut session,
                     now,
@@ -1501,11 +1800,12 @@ impl Prometh {
     fn requeue_pending(
         tx: &Transaction,
         pickle_key: &[u8; 32],
-        me: Curve25519PublicKey,
+        me_keys: &Me,
         contact_id: ContactId,
         session: &mut Session,
         now: i64,
     ) -> Result<()> {
+        let me = me_keys.curve;
         // Zachowujemy tylko świeżo dodaną ramkę Reset (jeśli jest) — resztę zastępujemy.
         tx.execute(
             "DELETE FROM outbox WHERE contact_id = ?1 AND message_id IS NOT NULL",
@@ -1555,6 +1855,8 @@ impl Prometh {
             let frame = Frame::olm(me, session.encrypt(body.to_bytes()?)?).encode()?;
             Self::enqueue(tx, contact_id, Some(&id), &frame, now, false)?;
         }
+        // Grupy: stan od administratora i zaległe wiadomości grupowe.
+        groups::requeue(tx, me_keys, pickle_key, contact_id, session, now)?;
         Self::save_session(tx, pickle_key, contact_id, session)?;
         Ok(())
     }
@@ -1574,27 +1876,38 @@ impl Prometh {
     // Historia
     // ------------------------------------------------------------------
 
-    /// Historia rozmowy w kolejności nadania (US-3.2, US-6.1).
+    /// Historia rozmowy w kolejności nadania (US-3.2, US-6.1). Bez wiadomości grupowych.
     pub fn messages(&self, contact_id: ContactId) -> Result<Vec<Message>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT m.id, m.contact_id, m.outgoing, m.body, m.sent_at, m.received_at, m.status,
-                    m.reply_to, f.name, f.mime, f.size, f.chunk_count, f.complete,
+        self.load_messages("m.contact_id = ?1 AND m.group_id IS NULL", &contact_id)
+    }
+
+    /// Wspólne wczytywanie wiadomości (rozmowa albo grupa) z plikami, reakcjami i dostarczeniami.
+    pub(crate) fn load_messages(
+        &self,
+        filter: &str,
+        param: &dyn rusqlite::ToSql,
+    ) -> Result<Vec<Message>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.id, coalesce(m.contact_id, 0), m.outgoing, m.body, m.sent_at, m.received_at,
+                    m.status, m.reply_to, f.name, f.mime, f.size, f.chunk_count, f.complete,
                     CASE WHEN m.outgoing = 1
                          THEN f.next_chunk - (SELECT count(*) FROM outbox o
                                               WHERE o.message_id = m.id AND o.seq >= 0)
                          ELSE f.received_chunks END,
-                    m.kind, m.expire_at
+                    m.kind, m.expire_at, m.group_id,
+                    (SELECT count(*) FROM group_deliveries d WHERE d.message_id = m.id AND d.status > 0),
+                    (SELECT count(*) FROM group_deliveries d WHERE d.message_id = m.id)
              FROM messages m LEFT JOIN files f ON f.message_id = m.id
-             WHERE m.contact_id = ?1 ORDER BY m.sent_at, m.rowid",
-        )?;
-        let rows = stmt.query_map(params![contact_id], |r| {
+             WHERE {filter} ORDER BY m.sent_at, m.rowid"
+        ))?;
+        let rows = stmt.query_map([param], |r| {
             let id: Vec<u8> = r.get(0)?;
             let reply_to: Option<Vec<u8>> = r.get(7)?;
             let name: Option<String> = r.get(8)?;
+            let outgoing: bool = r.get(2)?;
+            let status = MessageStatus::from_i64(r.get(6)?);
             let attachment = match name {
                 Some(name) => {
-                    let outgoing: bool = r.get(2)?;
-                    let status = MessageStatus::from_i64(r.get(6)?);
                     let count: i64 = r.get(11)?;
                     let done: i64 = r.get(13)?;
                     // Dostarczony plik wychodzący — wszystkie fragmenty dotarły.
@@ -1616,29 +1929,38 @@ impl Prometh {
                 }
                 None => None,
             };
+            let group_id: Option<Vec<u8>> = r.get(16)?;
+            let group_id = group_id.and_then(|g| <GroupId>::try_from(g.as_slice()).ok());
+            let total: i64 = r.get(18)?;
+            let deliveries = (group_id.is_some() && outgoing).then(|| Deliveries {
+                delivered: r.get::<_, i64>(17).unwrap_or(0) as u32,
+                total: total as u32,
+            });
             Ok(Message {
                 id: id.as_slice().try_into().unwrap_or_default(),
                 contact_id: r.get(1)?,
-                outgoing: r.get(2)?,
+                outgoing,
                 text: r.get(3)?,
                 sent_at: r.get(4)?,
                 received_at: r.get(5)?,
-                status: MessageStatus::from_i64(r.get(6)?),
+                status,
                 reply_to: reply_to.and_then(|v| v.as_slice().try_into().ok()),
                 attachment,
                 reactions: Vec::new(),
                 system: r.get::<_, i64>(14)? == 2,
                 expires_at: r.get(15)?,
+                group_id,
+                deliveries,
             })
         })?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
 
-        // Reakcje w tej rozmowie.
-        let mut stmt = self.conn.prepare(
+        // Reakcje do wczytanych wiadomości.
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT r.message_id, r.from_me, r.emoji FROM reactions r
-             JOIN messages m ON m.id = r.message_id WHERE m.contact_id = ?1",
-        )?;
-        let reactions = stmt.query_map(params![contact_id], |r| {
+             JOIN messages m ON m.id = r.message_id WHERE {filter}"
+        ))?;
+        let reactions = stmt.query_map([param], |r| {
             let id: Vec<u8> = r.get(0)?;
             Ok((id, r.get::<_, bool>(1)?, r.get::<_, String>(2)?))
         })?;

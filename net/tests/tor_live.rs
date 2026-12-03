@@ -1,5 +1,6 @@
-//! Test na prawdziwej sieci Tor: dwa węzły Prometh z własnymi usługami `.onion`
-//! parują się i wymieniają wiadomość. Wymaga internetu i trwa kilka minut,
+//! Test na prawdziwej sieci Tor: trzy węzły Prometh z własnymi usługami `.onion`
+//! parują się, wymieniają wiadomość i plik, a potem rozmawiają w grupie, w której
+//! dwie osoby się nie znają. Wymaga internetu i trwa kilka minut,
 //! więc jest wyłączony domyślnie — w CI: `cargo test -p prometh-net -- --ignored`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,9 +62,14 @@ fn wait_until(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
 #[test]
 #[ignore = "wymaga dostępu do sieci Tor"]
 fn two_nodes_talk_over_real_tor() {
-    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (da, db, dc) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
     let (a, net_a, log_a) = node("Ania", &da);
     let (b, net_b, log_b) = node("Bartek", &db);
+    let (c, net_c, log_c) = node("Celina", &dc);
 
     let limit = Duration::from_secs(600);
     wait_until("Ania online", limit, || log_a.online.load(Ordering::SeqCst));
@@ -133,6 +139,73 @@ fn two_nodes_talk_over_real_tor() {
     a.lock().unwrap().export_file(&fid, &out).unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), original);
 
+    // Grupa: Celina zna tylko Anię, Bartek też. Ania tworzy grupę i przedstawia ich sobie.
+    wait_until("Celina online", limit, || {
+        log_c.online.load(Ordering::SeqCst)
+    });
+    let qr = a
+        .lock()
+        .unwrap()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let ania_at_c = c.lock().unwrap().accept_invite(&qr, now_ms()).unwrap();
+    net_c.flush();
+    wait_until("parowanie Ania–Celina", limit, || {
+        c.lock().unwrap().contact(ania_at_c).unwrap().state == ContactState::Active
+    });
+    let members: Vec<_> = a
+        .lock()
+        .unwrap()
+        .contacts()
+        .unwrap()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(members.len(), 2);
+    let g = a
+        .lock()
+        .unwrap()
+        .create_group("Przez Tor", &members, now_ms())
+        .unwrap();
+    net_a.flush();
+    wait_until("Bartek i Celina połączeni w grupie", limit, || {
+        let connected = |core: &SharedCore| {
+            let p = core.lock().unwrap();
+            let m = p.group_members(&g).unwrap_or_default();
+            m.len() == 2 && m.iter().all(|m| m.connected)
+        };
+        connected(&b) && connected(&c)
+    });
+    let gid = b
+        .lock()
+        .unwrap()
+        .send_group_text(&g, "Cześć, grupo!", None, now_ms())
+        .unwrap();
+    net_b.flush();
+    wait_until("wiadomość grupowa dotarła do obu osób", limit, || {
+        let m = b.lock().unwrap().group_messages(&g).unwrap();
+        m.iter().any(|m| {
+            m.id == gid
+                && m.deliveries
+                    .is_some_and(|d| d.delivered == 2 && d.total == 2)
+        })
+    });
+    for core in [&a, &c] {
+        let texts: Vec<String> = core
+            .lock()
+            .unwrap()
+            .group_messages(&g)
+            .unwrap()
+            .into_iter()
+            .filter(|m| !m.system)
+            .map(|m| m.text)
+            .collect();
+        assert_eq!(texts, ["Cześć, grupo!"]);
+    }
+    // Bartek i Celina nadal nie są dla siebie kontaktami.
+    assert_eq!(c.lock().unwrap().contacts().unwrap().len(), 1);
+
     net_a.stop();
     net_b.stop();
+    net_c.stop();
 }

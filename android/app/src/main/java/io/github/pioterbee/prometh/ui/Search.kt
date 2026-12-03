@@ -48,6 +48,9 @@ fun SearchScreen(nav: Navigator) {
     val names = remember(AppState.revision) {
         runCatching { core.contacts().associate { it.id to it.displayName } }.getOrDefault(emptyMap())
     }
+    val groupNames = remember(AppState.revision) {
+        runCatching { core.groups().associate { it.id to it.name } }.getOrDefault(emptyMap())
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
@@ -91,12 +94,20 @@ fun SearchScreen(nav: Navigator) {
             items(hits, key = { it.messageId }) { h ->
                 Column(
                     Modifier.fillMaxWidth()
-                        .clickable { nav.push(Screen.Chat(h.contactId, focus = h.messageId)) }
+                        .clickable {
+                            val g = h.groupId
+                            nav.push(
+                                if (g != null) Screen.GroupChat(g, focus = h.messageId)
+                                else Screen.Chat(h.contactId, focus = h.messageId),
+                            )
+                        }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            (if (h.outgoing) "Ty → " else "") + (names[h.contactId] ?: "?"),
+                            h.groupId?.let { g ->
+                                (groupNames[g] ?: "Grupa") + " · " + (if (h.outgoing) "Ty" else senderName(h.contactId))
+                            } ?: ((if (h.outgoing) "Ty → " else "") + (names[h.contactId] ?: "?")),
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
                         )

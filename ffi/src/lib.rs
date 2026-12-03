@@ -51,16 +51,17 @@ impl From<core::Error> for CoreError {
             E::InviteExpired => CoreError::InviteExpired,
             E::OwnInvite => CoreError::OwnInvite,
             E::ContactExists => CoreError::ContactExists,
-            E::ContactNotFound | E::MessageNotFound => CoreError::NotFound,
+            E::ContactNotFound | E::MessageNotFound | E::GroupNotFound => CoreError::NotFound,
             E::WrongBackupPassword => CoreError::WrongBackupPassword,
             E::InvalidBackup(r) => CoreError::InvalidBackup {
                 reason: r.to_string(),
             },
-            E::InvalidContactState(_) | E::InvalidMessage(_) | E::InvalidFrame(_) => {
-                CoreError::InvalidInput {
-                    reason: e.to_string(),
-                }
-            }
+            E::InvalidContactState(_)
+            | E::InvalidMessage(_)
+            | E::InvalidFrame(_)
+            | E::InvalidGroup(_) => CoreError::InvalidInput {
+                reason: e.to_string(),
+            },
             other => CoreError::Internal {
                 reason: other.to_string(),
             },
@@ -95,6 +96,7 @@ pub enum ContactState {
     PendingApproval,
     Active,
     Blocked,
+    GroupOnly,
 }
 
 impl From<core::ContactState> for ContactState {
@@ -104,6 +106,7 @@ impl From<core::ContactState> for ContactState {
             core::ContactState::PendingApproval => ContactState::PendingApproval,
             core::ContactState::Active => ContactState::Active,
             core::ContactState::Blocked => ContactState::Blocked,
+            core::ContactState::GroupOnly => ContactState::GroupOnly,
         }
     }
 }
@@ -190,6 +193,11 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     pub system: bool,
     pub expires_at: Option<i64>,
+    /// Grupa (hex), jeśli to wiadomość grupowa; `contact_id` to wtedy nadawca (0 = ja).
+    pub group_id: Option<String>,
+    /// Moja wiadomość grupowa: do ilu członków dotarła.
+    pub delivered_to: Option<u32>,
+    pub recipients: Option<u32>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -199,6 +207,36 @@ pub struct SearchHit {
     pub outgoing: bool,
     pub sent_at: i64,
     pub snippet: String,
+    pub group_id: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub i_am_admin: bool,
+    pub left: bool,
+    pub member_count: u32,
+    pub last_activity: Option<i64>,
+    pub unread: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupMember {
+    pub contact_id: i64,
+    pub name: String,
+    pub admin: bool,
+    pub is_contact: bool,
+    pub verified: bool,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupDelivery {
+    pub contact_id: i64,
+    pub name: String,
+    pub delivered: bool,
 }
 
 impl From<core::Message> for Message {
@@ -230,6 +268,9 @@ impl From<core::Message> for Message {
                 .collect(),
             system: m.system,
             expires_at: m.expires_at,
+            group_id: m.group_id.as_ref().map(|g| hex(g)),
+            delivered_to: m.deliveries.map(|d| d.delivered),
+            recipients: m.deliveries.map(|d| d.total),
         }
     }
 }
@@ -326,6 +367,17 @@ pub enum Event {
         contact_id: i64,
         seconds: u32,
     },
+    GroupChanged {
+        group_id: String,
+    },
+    GroupRemoved {
+        group_id: String,
+    },
+    GroupMessageReceived {
+        group_id: String,
+        contact_id: i64,
+        message_id: String,
+    },
     Duplicate,
     Rejected {
         reason: RejectReason,
@@ -391,6 +443,21 @@ impl From<core::Event> for Event {
                 contact_id,
                 seconds,
             },
+            E::GroupChanged { group_id } => Event::GroupChanged {
+                group_id: hex(&group_id),
+            },
+            E::GroupRemoved { group_id } => Event::GroupRemoved {
+                group_id: hex(&group_id),
+            },
+            E::GroupMessageReceived {
+                group_id,
+                contact_id,
+                message_id,
+            } => Event::GroupMessageReceived {
+                group_id: hex(&group_id),
+                contact_id,
+                message_id: hex(&message_id),
+            },
             E::Duplicate => Event::Duplicate,
             E::Rejected(r) => Event::Rejected { reason: r.into() },
         }
@@ -444,6 +511,12 @@ pub fn allowed_reactions() -> Vec<String> {
 }
 
 /// Minimalna długość hasła kopii zapasowej.
+/// Największa grupa (razem ze mną).
+#[uniffi::export]
+pub fn max_group_members() -> u32 {
+    core::MAX_GROUP_MEMBERS as u32
+}
+
 #[uniffi::export]
 pub fn min_backup_password_chars() -> u32 {
     core::MIN_BACKUP_PASSWORD_CHARS as u32
@@ -549,6 +622,19 @@ fn io_err(e: std::io::Error) -> CoreError {
     CoreError::Internal {
         reason: e.to_string(),
     }
+}
+
+fn group_record(core: &core::Prometh, g: core::Group) -> Result<Group> {
+    Ok(Group {
+        id: hex(&g.id),
+        unread: core.group_unread(&g.id)?,
+        name: g.name,
+        created_at: g.created_at,
+        i_am_admin: g.i_am_admin,
+        left: g.left,
+        member_count: g.member_count,
+        last_activity: g.last_activity,
+    })
 }
 
 impl PromethCore {
@@ -771,6 +857,7 @@ impl PromethCore {
                 outgoing: h.outgoing,
                 sent_at: h.sent_at,
                 snippet: h.snippet,
+                group_id: h.group_id.as_ref().map(|g| hex(g)),
             })
             .collect())
     }
@@ -792,6 +879,122 @@ impl PromethCore {
     pub fn retry_failed(&self, message_id: String, now: i64) -> Result<()> {
         let id = unhex_id(&message_id)?;
         Ok(self.lock().retry_failed(&id, now)?)
+    }
+
+    // --------------------------------------------------------------
+    // Grupy (US-8.1–8.3). Identyfikator grupy to 32 znaki hex.
+    // --------------------------------------------------------------
+
+    pub fn create_group(&self, name: String, members: Vec<i64>, now: i64) -> Result<String> {
+        Ok(hex(&self.lock().create_group(&name, &members, now)?))
+    }
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        let core = self.lock();
+        core.groups()?
+            .into_iter()
+            .map(|g| group_record(&core, g))
+            .collect()
+    }
+
+    pub fn group(&self, group_id: String) -> Result<Group> {
+        let core = self.lock();
+        let g = core.group(&unhex_id(&group_id)?)?;
+        group_record(&core, g)
+    }
+
+    pub fn group_members(&self, group_id: String) -> Result<Vec<GroupMember>> {
+        Ok(self
+            .lock()
+            .group_members(&unhex_id(&group_id)?)?
+            .into_iter()
+            .map(|m| GroupMember {
+                contact_id: m.contact_id,
+                name: m.name,
+                admin: m.admin,
+                is_contact: m.is_contact,
+                verified: m.verified,
+                connected: m.connected,
+            })
+            .collect())
+    }
+
+    pub fn group_messages(&self, group_id: String) -> Result<Vec<Message>> {
+        Ok(self
+            .lock()
+            .group_messages(&unhex_id(&group_id)?)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn send_group_text(
+        &self,
+        group_id: String,
+        text: String,
+        reply_to: Option<String>,
+        now: i64,
+    ) -> Result<String> {
+        let reply_to = reply_to.as_deref().map(unhex_id).transpose()?;
+        let id = self
+            .lock()
+            .send_group_text(&unhex_id(&group_id)?, &text, reply_to, now)?;
+        Ok(hex(&id))
+    }
+
+    pub fn mark_group_read(&self, group_id: String) -> Result<()> {
+        Ok(self.lock().mark_group_read(&unhex_id(&group_id)?)?)
+    }
+
+    pub fn group_message_deliveries(&self, message_id: String) -> Result<Vec<GroupDelivery>> {
+        Ok(self
+            .lock()
+            .group_message_deliveries(&unhex_id(&message_id)?)?
+            .into_iter()
+            .map(|d| GroupDelivery {
+                contact_id: d.contact_id,
+                name: d.name,
+                delivered: d.delivered,
+            })
+            .collect())
+    }
+
+    pub fn add_group_members(&self, group_id: String, members: Vec<i64>, now: i64) -> Result<()> {
+        Ok(self
+            .lock()
+            .add_group_members(&unhex_id(&group_id)?, &members, now)?)
+    }
+
+    pub fn remove_group_member(&self, group_id: String, contact_id: i64, now: i64) -> Result<()> {
+        Ok(self
+            .lock()
+            .remove_group_member(&unhex_id(&group_id)?, contact_id, now)?)
+    }
+
+    pub fn set_group_admin(
+        &self,
+        group_id: String,
+        contact_id: i64,
+        admin: bool,
+        now: i64,
+    ) -> Result<()> {
+        Ok(self
+            .lock()
+            .set_group_admin(&unhex_id(&group_id)?, contact_id, admin, now)?)
+    }
+
+    pub fn rename_group(&self, group_id: String, name: String, now: i64) -> Result<()> {
+        Ok(self
+            .lock()
+            .rename_group(&unhex_id(&group_id)?, &name, now)?)
+    }
+
+    pub fn leave_group(&self, group_id: String, now: i64) -> Result<()> {
+        Ok(self.lock().leave_group(&unhex_id(&group_id)?, now)?)
+    }
+
+    pub fn delete_group(&self, group_id: String, now: i64) -> Result<()> {
+        Ok(self.lock().delete_group(&unhex_id(&group_id)?, now)?)
     }
 
     pub fn messages(&self, contact_id: i64) -> Result<Vec<Message>> {

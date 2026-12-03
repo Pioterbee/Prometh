@@ -154,7 +154,7 @@ impl Prometh {
         let contacts = {
             let mut stmt = conn.prepare(
                 "SELECT curve25519, ed25519, onion, name, local_name, state, verified,
-                        created_at, last_seen FROM contacts ORDER BY id",
+                        created_at, last_seen FROM contacts WHERE state != 4 ORDER BY id",
             )?;
             let rows = stmt.query_map([], |r| {
                 let curve: Vec<u8> = r.get(0)?;
@@ -198,7 +198,7 @@ impl Prometh {
                         m.sent_at, m.received_at, m.status, m.reply_to
                  FROM messages m JOIN contacts c ON c.id = m.contact_id
                  LEFT JOIN files f ON f.message_id = m.id
-                 WHERE m.ephemeral_secs IS NULL AND m.kind != 2
+                 WHERE m.ephemeral_secs IS NULL AND m.kind != 2 AND m.group_id IS NULL
                  ORDER BY m.rowid",
             )?;
             let rows = stmt.query_map([], |r| {

@@ -70,6 +70,34 @@ pub enum Body {
     Reaction { target: MessageId, emoji: String },
     /// Zmiana czasu znikania wiadomości w rozmowie; 0 = wyłączone (US-7.1).
     SetDisappearing { seconds: u32 },
+    /// Pełny stan grupy od administratora (US-8.1, 8.2). Wyższa wersja wygrywa.
+    GroupUpdate {
+        group_id: [u8; 16],
+        version: u64,
+        name: String,
+        members: Vec<GroupMemberWire>,
+    },
+    /// Wiadomość w grupie — wysyłana osobno do każdego członka (US-8.3).
+    GroupText {
+        group_id: [u8; 16],
+        id: MessageId,
+        sent_at: i64,
+        text: String,
+        reply_to: Option<MessageId>,
+    },
+    /// Nadawca opuszcza grupę.
+    GroupLeave { group_id: [u8; 16] },
+}
+
+/// Członek grupy w wiadomości od administratora: klucze i adres pozwalają
+/// członkom, którzy się nie znają, nawiązać bezpośrednie połączenie.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMemberWire {
+    pub curve25519: [u8; 32],
+    pub ed25519: [u8; 32],
+    pub onion: String,
+    pub name: String,
+    pub admin: bool,
 }
 
 /// Wiadomość kontrolna wysyłana bez sesji Olm, podpisana kluczem Ed25519

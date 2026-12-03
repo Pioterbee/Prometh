@@ -48,6 +48,14 @@ pub enum Error {
     #[error("nieprawidłowa treść wiadomości: {0}")]
     InvalidMessage(&'static str),
 
+    /// Nie ma takiej grupy.
+    #[error("nie znaleziono grupy")]
+    GroupNotFound,
+
+    /// Operacja na grupie niedozwolona.
+    #[error("{0}")]
+    InvalidGroup(&'static str),
+
     /// Ramka jest nieczytelna lub za duża.
     #[error("nieprawidłowa ramka: {0}")]
     InvalidFrame(&'static str),

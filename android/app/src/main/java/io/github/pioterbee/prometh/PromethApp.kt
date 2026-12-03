@@ -210,6 +210,23 @@ class PromethApp : Application() {
                     "${contact.name} przeniósł(a) Prometh na nowy telefon. Połączenie zostało odnowione.",
                 )
             }
+            is Event.GroupMessageReceived -> {
+                if (AppState.openGroupId == event.groupId && AppState.inForeground) return
+                val group = runCatching { c.group(event.groupId) }.getOrNull() ?: return
+                val m = runCatching {
+                    c.groupMessages(event.groupId).lastOrNull { it.id == event.messageId }
+                }.getOrNull() ?: return
+                val sender = runCatching { c.contact(event.contactId).displayName }.getOrDefault("?")
+                Notifications.group(this, event.groupId, group.name, "$sender: ${m.text}")
+            }
+            is Event.GroupChanged -> {
+                // Powiadamiamy tylko o nowej grupie — o innych zmianach mówi historia czatu.
+                val group = runCatching { c.group(event.groupId) }.getOrNull() ?: return
+                val msgs = runCatching { c.groupMessages(event.groupId) }.getOrDefault(emptyList())
+                if (msgs.size == 1 && msgs[0].system && !msgs[0].outgoing) {
+                    Notifications.group(this, event.groupId, group.name, msgs[0].text)
+                }
+            }
             is Event.ContactRequest -> {
                 val contact = runCatching { c.contact(event.contactId) }.getOrNull() ?: return
                 Notifications.message(
@@ -260,6 +277,12 @@ object AppState {
 
     /** Rozmowa do otwarcia po dotknięciu powiadomienia. */
     var pendingChatId by mutableStateOf<Long?>(null)
+
+    /** Otwarty czat grupowy — bez powiadomień o jego wiadomościach. */
+    var openGroupId by mutableStateOf<String?>(null)
+
+    /** Grupa do otwarcia po dotknięciu powiadomienia. */
+    var pendingGroupId by mutableStateOf<String?>(null)
 
     fun changed() {
         revision++
