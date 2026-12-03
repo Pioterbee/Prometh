@@ -9,6 +9,13 @@ cd "$ROOT"
 
 : "${ANDROID_NDK_HOME:?Ustaw ANDROID_NDK_HOME na katalog Android NDK}"
 
+# x86_64 to emulatory na komputerze (BlueStacks, Android Studio). Część z nich
+# zgłasza instrukcje AVX2, których system gościa nie obsługuje — kryptografia
+# krzywych (curve25519-dalek, używana przez Tor) wybiera wtedy wersję AVX2
+# i proces ginie. Wersja bez wektorów działa wszędzie; na telefonach (ARM)
+# nic się nie zmienia.
+export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'
+
 echo "==> Kompilacja libprometh_ffi.so (arm64-v8a, armeabi-v7a, x86_64)"
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \
   -o android/app/src/main/jniLibs \

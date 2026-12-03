@@ -8,6 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.pioterbee.prometh.AppState
+import io.github.pioterbee.prometh.CrashLog
 import io.github.pioterbee.prometh.Prefs
 import io.github.pioterbee.prometh.PromethApp
 import io.github.pioterbee.prometh.core.InviteKind
@@ -59,6 +63,15 @@ class Navigator {
 fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
     val app = PromethApp.instance
     val context = LocalContext.current
+
+    // Poprzednie uruchomienie zakończyło się awarią — pokazujemy przyczynę do skopiowania.
+    var crash by remember { mutableStateOf(CrashLog.pending(context)) }
+    crash?.let { report ->
+        CrashReportDialog(report) {
+            CrashLog.dismiss(context)
+            crash = null
+        }
+    }
 
     app.startupError?.let {
         StartupErrorScreen(it)
@@ -202,3 +215,38 @@ private fun StartupErrorScreen(t: Throwable) {
         }
     }
 }
+
+/** Raport awarii poprzedniego uruchomienia — do skopiowania i przekazania. */
+@Composable
+private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Prometh zamknął się z powodu błędu") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Raport jest tylko na tym telefonie i nie zawiera treści wiadomości. " +
+                        "Skopiuj go i przekaż osobie, która rozwija aplikację.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    report.take(4000),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Prometh — raport awarii", report))
+                onDismiss()
+            }) { Text("Kopiuj i zamknij") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Zamknij") } },
+    )
+}
+

@@ -157,6 +157,7 @@ object LocalTransport {
         if (running || !Prefs.nearbyEnabled(appContext)) return
         if (core == null || network == null) return
         running = true
+        CrashLog.step(appContext, "łączność w pobliżu (Wi-Fi, Bluetooth)")
         val w = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "prometh-pobliskie").apply { isDaemon = true } }
         worker = w
         w.execute {
