@@ -47,6 +47,8 @@ class PromethApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        CrashLog.install(this)
+        main.postDelayed({ CrashLog.startupSurvived(this) }, 60_000)
         Notifications.createChannels(this)
         // Odszyfrowane podglądy plików z poprzedniego uruchomienia — usuwamy.
         Attachments.clearCache(this)
@@ -56,6 +58,7 @@ class PromethApp : Application() {
     }
 
     private fun openCore() {
+        CrashLog.step(this, "otwieranie zaszyfrowanej bazy")
         try {
             val key = DbKeyStore.getOrCreate(this)
             core = PromethCore.open(dbFile.absolutePath, key)
@@ -71,6 +74,7 @@ class PromethApp : Application() {
     fun ensureNetwork() {
         val c = core ?: return
         if (network != null) return
+        CrashLog.step(this, "uruchamianie sieci Tor")
         try {
             torStateDir.mkdirs()
             torCacheDir.mkdirs()
@@ -210,6 +214,7 @@ class PromethApp : Application() {
 
         override fun onStatus(status: NetworkStatus) {
             phase = status.phase
+            CrashLog.step(this@PromethApp, "sieć Tor: ${status.phase} ${status.bootstrapPercent.toInt()}%")
             main.post {
                 AppState.net = status
                 if (status.phase == NetworkPhase.ONLINE || status.onion != null) AppState.changed()
