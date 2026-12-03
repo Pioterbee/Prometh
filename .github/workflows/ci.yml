@@ -106,11 +106,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # Większość telefonów: arm64; starsze 32-bitowe: armv7.
+          # Większość telefonów: arm64; starsze 32-bitowe: armv7;
+          # emulatory na komputerze (BlueStacks, Android Studio): x86_64.
           mv apk/*arm64-v8a*.apk prometh-testowa.apk
           mv apk/*armeabi-v7a*.apk prometh-testowa-armv7.apk
+          mv apk/*x86_64*.apk prometh-testowa-x86_64.apk
           gh release delete wersja-testowa --yes --cleanup-tag --repo "$REPO" || true
           gh release create wersja-testowa prometh-testowa.apk prometh-testowa-armv7.apk \
+            prometh-testowa-x86_64.apk \
             --repo "$REPO" --prerelease --target "$GITHUB_SHA" \
             --title "Wersja testowa (build $GITHUB_RUN_NUMBER)" \
-            --notes "Automatyczny build z gałęzi main (commit ${GITHUB_SHA::7}). Wersja testowa — bez audytu bezpieczeństwa. Instalacja: pobierz prometh-testowa.apk na telefonie i otwórz go (wymaga zgody na instalację z nieznanych źródeł). Plik -armv7 jest tylko dla starszych, 32-bitowych telefonów."
+            --notes "Automatyczny build z gałęzi main (commit ${GITHUB_SHA::7}). Wersja testowa — bez audytu bezpieczeństwa. Instalacja: pobierz prometh-testowa.apk na telefonie i otwórz go (wymaga zgody na instalację z nieznanych źródeł). Plik -armv7 jest tylko dla starszych, 32-bitowych telefonów. Plik -x86_64 jest dla emulatorów na komputerze (BlueStacks w wersji Android 9 lub nowszej 64-bit, emulator Android Studio)."
