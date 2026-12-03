@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.9.0"
+        versionName = "1.0.0"
 
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -83,6 +83,8 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Tryb oszczędzania baterii: okresowe połączenie co 15 min (US-4.4)
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     // Most Kotlin ↔ Rust (UniFFI używa JNA)
     implementation("net.java.dev.jna:jna:5.15.0@aar")

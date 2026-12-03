@@ -377,6 +377,9 @@ pub enum Event {
     SessionRenewed {
         contact_id: i64,
     },
+    ContactAwake {
+        contact_id: i64,
+    },
     ContactChangedDevice {
         contact_id: i64,
     },
@@ -441,6 +444,7 @@ impl From<core::Event> for Event {
                 Event::SessionRenewalRequested { contact_id }
             }
             E::SessionRenewed { contact_id } => Event::SessionRenewed { contact_id },
+            E::ContactAwake { contact_id } => Event::ContactAwake { contact_id },
             E::ContactChangedDevice { contact_id } => Event::ContactChangedDevice { contact_id },
             E::FileOffered {
                 contact_id,
@@ -542,6 +546,12 @@ pub fn allowed_reactions() -> Vec<String> {
 }
 
 /// Minimalna długość hasła kopii zapasowej.
+/// Co ile telefon w trybie oszczędzania baterii łączy się z siecią (ms).
+#[uniffi::export]
+pub fn saver_interval_ms() -> i64 {
+    core::SAVER_INTERVAL_MS
+}
+
 /// Największa grupa (razem ze mną).
 #[uniffi::export]
 pub fn max_group_members() -> u32 {
@@ -1040,6 +1050,16 @@ impl PromethCore {
     /// Który kontakt ogłasza to oznaczenie (None = obcy).
     pub fn match_nearby_token(&self, token: Vec<u8>, now: i64) -> Result<Option<i64>> {
         Ok(self.lock().match_nearby_token(&token, now)?)
+    }
+
+    /// Tryb oszczędzania baterii (US-4.4): „jestem w sieci” do kontaktów z niedawnych rozmów.
+    pub fn announce_awake(&self, now: i64) -> Result<u32> {
+        Ok(self.lock().announce_awake(now)?)
+    }
+
+    /// Ile ramek czeka na wysłanie.
+    pub fn outbox_pending(&self) -> Result<u32> {
+        Ok(self.lock().outbox_pending()?)
     }
 
     /// Wizytówka dla osób w pobliżu: zaproszenie ważne 5 minut, wymagające akceptacji.

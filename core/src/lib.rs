@@ -34,6 +34,7 @@ mod messenger;
 mod nearby;
 mod protocol;
 mod safety;
+mod saver;
 mod search;
 mod store;
 mod types;
