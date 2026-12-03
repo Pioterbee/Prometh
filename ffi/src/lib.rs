@@ -1187,7 +1187,8 @@ pub trait LinkIo: Send + Sync {
     /// Zapisuje bajty do gniazda; false = gniazdo zamknięte.
     fn write(&self, data: Vec<u8>) -> bool;
     /// Rdzeń skończył z tym łączem — zamknij gniazdo.
-    fn close(&self);
+    /// (Nie `close`: ta nazwa jest zajęta przez `AutoCloseable` w Kotlinie.)
+    fn shutdown(&self);
     /// Wizytówka osoby w pobliżu (US-2.5).
     fn on_card(&self, card: String);
 }
@@ -1304,7 +1305,7 @@ impl Network {
             incoming: Mutex::new(Some(tx)),
         });
         let Some(rt) = self.inner.runtime_handle() else {
-            io.close();
+            io.shutdown();
             return link;
         };
         let (ours, theirs) = tokio::io::duplex(256 * 1024);
@@ -1337,7 +1338,7 @@ impl Network {
                     break;
                 }
             }
-            writer_io.close();
+            writer_io.shutdown();
         });
         self.inner
             .spawn_link(ours, route.into(), mode.into(), Arc::new(CardAdapter(io)));
@@ -1432,7 +1433,7 @@ mod tests {
         fn write(&self, data: Vec<u8>) -> bool {
             self.tx.lock().unwrap().send(Some(data)).is_ok()
         }
-        fn close(&self) {
+        fn shutdown(&self) {
             let _ = self.tx.lock().unwrap().send(None);
         }
         fn on_card(&self, _: String) {}

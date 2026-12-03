@@ -258,7 +258,7 @@ class OnDeviceTest {
         } catch (_: Exception) {
             false
         }
-        override fun close() { runCatching { socket.close() } }
+        override fun shutdown() { runCatching { socket.close() } }
         override fun onCard(card: String) {}
     }
 

@@ -298,7 +298,7 @@ object LocalTransport {
             false
         }
 
-        override fun close() {
+        override fun shutdown() {
             runCatching { socket.close() }
         }
 
