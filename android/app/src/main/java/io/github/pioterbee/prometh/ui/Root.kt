@@ -40,6 +40,9 @@ sealed interface Screen {
     data class Chat(val contactId: Long, val focus: String? = null) : Screen
     data object Search : Screen
     data class ContactInfo(val contactId: Long) : Screen
+    data object NewGroup : Screen
+    data class GroupChat(val groupId: String, val focus: String? = null) : Screen
+    data class GroupInfo(val groupId: String) : Screen
 }
 
 /** Prosty stos ekranów — bez dodatkowych bibliotek nawigacji. */
@@ -98,6 +101,15 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
         }
     }
 
+    val pendingGroup = AppState.pendingGroupId
+    LaunchedEffect(pendingGroup) {
+        if (pendingGroup != null) {
+            AppState.pendingGroupId = null
+            nav.stack.removeAll { it !is Screen.Contacts }
+            nav.push(Screen.GroupChat(pendingGroup))
+        }
+    }
+
     // Zgoda na powiadomienia (Android 13+) — pytamy raz, po założeniu profilu.
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
@@ -118,6 +130,9 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
         is Screen.Chat -> ChatScreen(nav, s.contactId, s.focus)
         Screen.Search -> SearchScreen(nav)
         is Screen.ContactInfo -> ContactInfoScreen(nav, s.contactId)
+        Screen.NewGroup -> NewGroupScreen(nav)
+        is Screen.GroupChat -> GroupChatScreen(nav, s.groupId, s.focus)
+        is Screen.GroupInfo -> GroupInfoScreen(nav, s.groupId)
     }
 
     if (pendingInvite != null) {

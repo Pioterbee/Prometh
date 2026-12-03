@@ -67,5 +67,6 @@ class MainActivity : FragmentActivity() {
         }
         val contactId = intent.getLongExtra(Notifications.EXTRA_CONTACT_ID, -1)
         if (contactId >= 0) AppState.pendingChatId = contactId
+        intent.getStringExtra(Notifications.EXTRA_GROUP_ID)?.let { AppState.pendingGroupId = it }
     }
 }

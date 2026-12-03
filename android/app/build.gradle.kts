@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.7.0"
+        versionName = "0.8.0"
 
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

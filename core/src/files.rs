@@ -396,8 +396,10 @@ impl Prometh {
             ContactState::PendingApproval => {
                 return Err(Error::InvalidContactState("najpierw zaakceptuj kontakt"))
             }
-            ContactState::Blocked => {
-                return Err(Error::InvalidContactState("kontakt jest zablokowany"))
+            ContactState::Blocked | ContactState::GroupOnly => {
+                return Err(Error::InvalidContactState(
+                    "nie można wysłać pliku do tej osoby",
+                ))
             }
         };
         let mut file = File::open(path.as_ref())

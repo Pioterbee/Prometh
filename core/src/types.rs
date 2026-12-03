@@ -36,6 +36,15 @@ pub const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "�
 /// Dozwolone czasy znikania wiadomości w sekundach (US-7.1): 5 min, 1 h, 1 dzień, 7 dni.
 pub const DISAPPEARING_OPTIONS: [u32; 4] = [300, 3600, 86_400, 604_800];
 
+/// Identyfikator grupy: 16 losowych bajtów.
+pub type GroupId = [u8; 16];
+
+/// Największa grupa w v1 — razem ze mną (US-8.1).
+pub const MAX_GROUP_MEMBERS: usize = 50;
+
+/// Po tylu ms bez odpowiedzi prośba o odnowienie sesji jest wysyłana ponownie.
+pub const RENEWAL_RETRY_MS: i64 = 2 * 60 * 1000;
+
 /// Po tylu dniach niedostarczona wiadomość jest oznaczana jako nieudana (US-4.1).
 pub const OUTBOX_EXPIRY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -54,6 +63,9 @@ pub enum ContactState {
     Active,
     /// Kontakt zablokowany (US-7.3).
     Blocked,
+    /// Członek grupy przedstawiony przez administratora — nie jest na liście
+    /// kontaktów, rozmawia z nami tylko w grupach (US-8.1).
+    GroupOnly,
 }
 
 impl ContactState {
@@ -63,6 +75,7 @@ impl ContactState {
             ContactState::PendingApproval => 1,
             ContactState::Active => 2,
             ContactState::Blocked => 3,
+            ContactState::GroupOnly => 4,
         }
     }
 
@@ -71,6 +84,7 @@ impl ContactState {
             0 => ContactState::AwaitingAcceptance,
             1 => ContactState::PendingApproval,
             2 => ContactState::Active,
+            4 => ContactState::GroupOnly,
             _ => ContactState::Blocked,
         }
     }
@@ -166,6 +180,53 @@ pub struct Message {
     pub system: bool,
     /// Kiedy wiadomość zniknie (ms od epoki), jeśli jest znikająca i odliczanie trwa.
     pub expires_at: Option<i64>,
+    /// Grupa, jeśli to wiadomość grupowa. `contact_id` to wtedy nadawca
+    /// (0 dla moich wiadomości).
+    pub group_id: Option<GroupId>,
+    /// Moja wiadomość grupowa: do ilu członków dotarła (US-8.3).
+    pub deliveries: Option<Deliveries>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deliveries {
+    pub delivered: u32,
+    pub total: u32,
+}
+
+/// Grupa (US-8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+    pub created_at: i64,
+    pub i_am_admin: bool,
+    /// Opuściłem grupę albo zostałem usunięty — tylko do odczytu.
+    pub left: bool,
+    /// Liczba członków razem ze mną.
+    pub member_count: u32,
+    /// Czas ostatniej wiadomości.
+    pub last_activity: Option<i64>,
+}
+
+/// Członek grupy (bez mnie).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMember {
+    pub contact_id: ContactId,
+    pub name: String,
+    pub admin: bool,
+    /// Czy to także mój kontakt (a nie tylko członek przedstawiony przez administratora).
+    pub is_contact: bool,
+    pub verified: bool,
+    /// Czy mamy już z nim bezpośrednie szyfrowane połączenie.
+    pub connected: bool,
+}
+
+/// Status dostarczenia wiadomości grupowej do jednego członka.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupDelivery {
+    pub contact_id: ContactId,
+    pub name: String,
+    pub delivered: bool,
 }
 
 /// Wynik wyszukiwania (US-6.2).
@@ -175,6 +236,8 @@ pub struct SearchHit {
     pub message_id: MessageId,
     pub outgoing: bool,
     pub sent_at: i64,
+    /// Grupa, jeśli wiadomość jest z czatu grupowego.
+    pub group_id: Option<GroupId>,
     /// Fragment wiadomości wokół znalezionego słowa.
     pub snippet: String,
 }
@@ -285,6 +348,16 @@ pub enum Event {
     },
     /// Kontakt zmienił czas znikania wiadomości w rozmowie.
     DisappearingChanged { contact_id: ContactId, seconds: u32 },
+    /// Grupa powstała lub zmieniła się (nazwa, członkowie, administratorzy).
+    GroupChanged { group_id: GroupId },
+    /// Zostałem usunięty z grupy.
+    GroupRemoved { group_id: GroupId },
+    /// Nowa wiadomość w grupie.
+    GroupMessageReceived {
+        group_id: GroupId,
+        contact_id: ContactId,
+        message_id: MessageId,
+    },
     /// Kontakt przeniósł konto na nowe urządzenie (US-6.4).
     ContactChangedDevice { contact_id: ContactId },
     /// Ta sama ramka lub wiadomość przyszła drugi raz — zignorowana.

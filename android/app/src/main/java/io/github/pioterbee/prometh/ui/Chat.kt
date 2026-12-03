@@ -351,6 +351,9 @@ private fun StateBanner(contact: Contact) {
                 "będzie online i potwierdzi znajomość.",
         )
         ContactState.BLOCKED -> InfoBanner("Ten kontakt jest zablokowany.")
+        ContactState.GROUP_ONLY -> InfoBanner(
+            "${contact.name} jest tylko członkiem Twoich grup. Żeby pisać prywatnie, dodajcie się do kontaktów.",
+        )
         ContactState.ACTIVE -> if (contact.renewingSession) {
             InfoBanner(
                 "Odnawianie szyfrowania z ${contact.name} po przeniesieniu konta. " +

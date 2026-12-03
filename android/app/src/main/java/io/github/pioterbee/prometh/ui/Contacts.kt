@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -48,6 +49,7 @@ import io.github.pioterbee.prometh.core.MessageStatus
 fun ContactsScreen(nav: Navigator) {
     val revision = AppState.revision
     val contacts = remember(revision) { runCatching { core.contacts() }.getOrDefault(emptyList()) }
+    val groups = remember(revision) { runCatching { core.groups() }.getOrDefault(emptyList()) }
     // Przypomnienie o kopii, gdy ostatnia ma ponad 30 dni (US-6.3).
     val needsBackup = remember(revision) {
         contacts.isNotEmpty() && runCatching { core.lastBackupAt() }.getOrNull()
@@ -78,14 +80,21 @@ fun ContactsScreen(nav: Navigator) {
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { nav.push(Screen.AddContact) },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Dodaj kontakt") },
-            )
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (contacts.any { it.state == ContactState.ACTIVE }) {
+                    SmallFloatingActionButton(onClick = { nav.push(Screen.NewGroup) }) {
+                        Text("Nowa grupa", Modifier.padding(horizontal = 12.dp))
+                    }
+                }
+                ExtendedFloatingActionButton(
+                    onClick = { nav.push(Screen.AddContact) },
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("Dodaj kontakt") },
+                )
+            }
         },
     ) { padding ->
-        if (contacts.isEmpty()) {
+        if (contacts.isEmpty() && groups.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
                     "Nie masz jeszcze kontaktów.\nDodaj pierwszą osobę kodem QR albo linkiem.",
@@ -108,6 +117,14 @@ fun ContactsScreen(nav: Navigator) {
                                 .padding(16.dp),
                         )
                     }
+                }
+                if (groups.isNotEmpty()) {
+                    item { SectionLabel("Grupy") }
+                    items(groups, key = { "g" + it.id }) { g ->
+                        GroupRow(g, revision) { nav.push(Screen.GroupChat(g.id)) }
+                        HorizontalDivider()
+                    }
+                    if (contacts.isNotEmpty()) item { SectionLabel("Kontakty") }
                 }
                 items(contacts, key = { it.id }) { c ->
                     ContactRow(c, revision) { nav.push(Screen.Chat(c.id)) }
@@ -132,6 +149,7 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
         ContactState.PENDING_APPROVAL -> "Prośba o kontakt — dotknij, aby odpowiedzieć"
         ContactState.AWAITING_ACCEPTANCE -> "Czeka na połączenie z kontaktem"
         ContactState.BLOCKED -> "Zablokowany"
+        ContactState.GROUP_ONLY -> "Członek grupy"
         ContactState.ACTIVE -> when {
             c.renewingSession -> "Odnawianie szyfrowania…"
             else -> last?.let {
@@ -194,6 +212,16 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+    )
 }
 
 @Composable

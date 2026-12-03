@@ -82,7 +82,7 @@ impl Prometh {
             .collect::<Vec<_>>()
             .join(" ");
         let mut stmt = self.connection().prepare(
-            "SELECT m.id, m.contact_id, m.outgoing, m.sent_at, m.body, f.name
+            "SELECT m.id, coalesce(m.contact_id, 0), m.outgoing, m.sent_at, m.body, f.name, m.group_id
              FROM messages_fts s
              JOIN messages m ON m.id = s.mid
              LEFT JOIN files f ON f.message_id = m.id
@@ -94,11 +94,12 @@ impl Prometh {
             let id: Vec<u8> = r.get(0)?;
             let body: String = r.get(4)?;
             let name: Option<String> = r.get(5)?;
-            Ok((id, r.get(1)?, r.get(2)?, r.get(3)?, body, name))
+            let group: Option<Vec<u8>> = r.get(6)?;
+            Ok((id, r.get(1)?, r.get(2)?, r.get(3)?, body, name, group))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, contact_id, outgoing, sent_at, body, name) = row?;
+            let (id, contact_id, outgoing, sent_at, body, name, group) = row?;
             let Ok(message_id) = <MessageId>::try_from(id.as_slice()) else {
                 continue;
             };
@@ -112,6 +113,7 @@ impl Prometh {
                 message_id,
                 outgoing,
                 sent_at,
+                group_id: group.and_then(|g| g.as_slice().try_into().ok()),
                 snippet: snippet(&text, &words),
             });
         }
