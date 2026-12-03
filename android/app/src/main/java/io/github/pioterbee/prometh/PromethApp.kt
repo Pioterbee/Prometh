@@ -33,6 +33,11 @@ class PromethApp : Application() {
     var network: Network? = null
         private set
 
+    /** Ostatni stan sieci (poza Compose — dla zadania w tle). */
+    @Volatile
+    var phase: NetworkPhase? = null
+        private set
+
     private val main = Handler(Looper.getMainLooper())
 
     private val dbFile get() = File(noBackupFilesDir, "prometh.db")
@@ -46,7 +51,8 @@ class PromethApp : Application() {
         // Odszyfrowane podglądy plików z poprzedniego uruchomienia — usuwamy.
         Attachments.clearCache(this)
         openCore()
-        ensureNetwork()
+        // Stałe połączenie albo okresowe (tryb oszczędzania baterii, US-4.4).
+        PowerMode.init(this)
     }
 
     private fun openCore() {
@@ -82,8 +88,23 @@ class PromethApp : Application() {
             it.close()
         }
         network = null
+        phase = null
+        main.post { AppState.net = null }
         // Chwila na zamknięcie plików przez Tora.
         Thread.sleep(500)
+    }
+
+    /** Tryb oszczędny: rozłącz Tora teraz (wywoływać poza wątkiem UI). */
+    fun stopNetworkNow() = stopNetwork()
+
+    /** Tryb oszczędny: rozłącz Tora za minutę, jeśli aplikacja nadal jest w tle. */
+    fun stopNetworkLater() {
+        main.removeCallbacks(stopIfIdle)
+        main.postDelayed(stopIfIdle, 60_000)
+    }
+
+    private val stopIfIdle = Runnable {
+        if (!AppState.inForeground && PowerMode.isSaver(this)) Thread { stopNetwork() }.start()
     }
 
     /** Wyślij kolejkę od razu (np. po napisaniu wiadomości). */
@@ -188,6 +209,7 @@ class PromethApp : Application() {
         }
 
         override fun onStatus(status: NetworkStatus) {
+            phase = status.phase
             main.post {
                 AppState.net = status
                 if (status.phase == NetworkPhase.ONLINE || status.onion != null) AppState.changed()
@@ -329,6 +351,20 @@ object Prefs {
 
     fun setSecureScreen(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("secure_screen", on).apply()
+    }
+
+    /** Tryb oszczędzania baterii włączony ręcznie (US-4.4). */
+    fun batterySaver(context: Context): Boolean = prefs(context).getBoolean("battery_saver", false)
+
+    fun setBatterySaver(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("battery_saver", on).apply()
+    }
+
+    /** Tryb oszczędny także wtedy, gdy system oszczędza energię — domyślnie tak. */
+    fun followSystemSaver(context: Context): Boolean = prefs(context).getBoolean("follow_system_saver", true)
+
+    fun setFollowSystemSaver(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("follow_system_saver", on).apply()
     }
 
     /** Łączność w pobliżu (Bluetooth, Wi-Fi) — domyślnie włączona. */

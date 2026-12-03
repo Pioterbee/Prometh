@@ -91,6 +91,9 @@ pub enum Body {
     GroupLeave { group_id: [u8; 16] },
     /// Klucz, z którego kontakt rozpozna mnie w pobliżu (US-5.1).
     NearbyKey { key: [u8; 32] },
+    /// „Jestem teraz w sieci” — telefon w trybie oszczędnym prosi o zaległe
+    /// wiadomości, zamiast czekać na kolejne ponowienie nadawcy (US-4.4).
+    Awake,
 }
 
 /// Członek grupy w wiadomości od administratora: klucze i adres pozwalają

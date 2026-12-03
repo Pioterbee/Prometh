@@ -1559,6 +1559,7 @@ impl Prometh {
                 }
                 event
             }
+            Body::Awake => Event::ContactAwake { contact_id },
             Body::NearbyKey { key } => {
                 tx.execute(
                     "UPDATE contacts SET nearby_key = ?1 WHERE id = ?2",

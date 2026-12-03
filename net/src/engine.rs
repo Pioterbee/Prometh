@@ -100,6 +100,7 @@ fn event_contact(e: &Event) -> Option<ContactId> {
         | Event::Read { contact_id, .. }
         | Event::SessionRenewalRequested { contact_id }
         | Event::SessionRenewed { contact_id }
+        | Event::ContactAwake { contact_id }
         | Event::ContactChangedDevice { contact_id }
         | Event::FileOffered { contact_id, .. }
         | Event::ReactionChanged { contact_id, .. }

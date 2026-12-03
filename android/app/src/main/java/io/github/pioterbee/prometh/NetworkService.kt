@@ -35,6 +35,11 @@ class NetworkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        /** Tryb oszczędzania baterii — bez stałej usługi (US-4.4). */
+        fun stop(context: Context) {
+            context.stopService(Intent(context, NetworkService::class.java))
+        }
+
         fun start(context: Context) {
             try {
                 ContextCompat.startForegroundService(context, Intent(context, NetworkService::class.java))

@@ -156,6 +156,14 @@ impl Route {
     }
 }
 
+/// Tryb oszczędzania baterii (US-4.4): co ile telefon łączy się z siecią
+/// i komu daje znać, że jest dostępny.
+pub const SAVER_INTERVAL_MS: i64 = 15 * 60 * 1000;
+/// „Niedawna rozmowa” — tym kontaktom dajemy znać o połączeniu.
+pub const AWAKE_RECENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Najwyżej tylu kontaktom naraz (każdy to osobne połączenie przez Tor).
+pub const AWAKE_MAX_CONTACTS: usize = 20;
+
 /// Co ile zmienia się oznaczenie w pobliżu (żeby obcy nie mogli śledzić telefonu).
 pub const NEARBY_EPOCH_MS: i64 = 15 * 60 * 1000;
 
@@ -370,6 +378,9 @@ pub enum Event {
     SessionRenewalRequested { contact_id: ContactId },
     /// Nasza sesja z kontaktem została odnowiona (po przywróceniu kopii).
     SessionRenewed { contact_id: ContactId },
+    /// Kontakt w trybie oszczędzania baterii właśnie się połączył i czeka
+    /// na zaległe wiadomości (US-4.4).
+    ContactAwake { contact_id: ContactId },
     /// Kontakt zapowiedział plik — fragmenty są w drodze.
     FileOffered {
         contact_id: ContactId,

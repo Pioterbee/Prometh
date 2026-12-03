@@ -21,7 +21,6 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handle(intent)
-        if (PromethApp.instance.core != null) NetworkService.start(this)
         AppState.secureScreen = Prefs.secureScreen(this)
         setContent {
             // Ochrona ekranu (US-7.5): blokuje zrzuty i nagrywanie, a w „ostatnich
@@ -51,6 +50,8 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (AppLock.of(this).shouldLock(AppState.backgroundSince)) AppState.locked = true
         AppState.inForeground = true
+        // Przy otwartej aplikacji połączenie jest stałe w każdym trybie (US-4.4).
+        if (PromethApp.instance.core != null) PowerMode.apply(this)
         PromethApp.instance.flush()
         main.removeCallbacks(stopNearby)
         LocalTransport.start(this)
@@ -62,6 +63,8 @@ class MainActivity : FragmentActivity() {
         // Łączność w pobliżu działa przy otwartej aplikacji (US-5.1) — z minutą zapasu
         // na przełączenie się do innej aplikacji i z powrotem.
         main.postDelayed(stopNearby, 60_000)
+        // Tryb oszczędny: w tle Tor się rozłącza, a łączy co 15 min (US-4.4).
+        if (PowerMode.isSaver(this)) PromethApp.instance.stopNetworkLater()
         super.onStop()
     }
 

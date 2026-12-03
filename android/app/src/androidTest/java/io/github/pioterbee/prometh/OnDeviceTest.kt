@@ -249,6 +249,50 @@ class OnDeviceTest {
         assertArrayEquals(first, second)
     }
 
+    /** Tryb oszczędzania baterii planuje okresowe połączenie, tryb stały je odwołuje (US-4.4). */
+    @Test
+    fun saverModeSchedulesPeriodicSync() {
+        val app = context.applicationContext as PromethApp
+        val wm = androidx.work.WorkManager.getInstance(app)
+        fun state() = wm.getWorkInfosForUniqueWork(PowerMode.WORK_NAME).get().lastOrNull()?.state
+        try {
+            Prefs.setBatterySaver(app, true)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                PowerMode.apply(app)
+            }
+            assertEquals(androidx.work.WorkInfo.State.ENQUEUED, state())
+            Prefs.setBatterySaver(app, false)
+            Prefs.setFollowSystemSaver(app, false)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                PowerMode.apply(app)
+            }
+            assertEquals(androidx.work.WorkInfo.State.CANCELLED, state())
+        } finally {
+            Prefs.setBatterySaver(app, false)
+            Prefs.setFollowSystemSaver(app, true)
+        }
+    }
+
+    /** „Jestem w sieci” trafia tylko do kontaktów z niedawnych rozmów (US-4.4). */
+    @Test
+    fun announceAwakeOnDevice() {
+        val a = PromethCore.open(freshDb("wa"), ByteArray(32) { 31 })
+        val b = PromethCore.open(freshDb("wb"), ByteArray(32) { 32 })
+        a.setProfile("Ania", "a.onion")
+        b.setProfile("Bartek", "b.onion")
+        val t = System.currentTimeMillis()
+        val aInB = b.acceptInvite(a.createInvite(InviteKind.QR, qrInviteTtlMs(), t), t)
+        b.dueFrames(t).forEach { a.receiveFrame(it.bytes, t); b.frameSent(it.outboxId, t) }
+        a.dueFrames(t).forEach { b.receiveFrame(it.bytes, t); a.frameSent(it.outboxId, t) }
+        assertEquals(0u, a.outboxPending())
+        assertEquals(1u, a.announceAwake(t))
+        assertEquals(1u, a.outboxPending())
+        val e = b.receiveFrame(a.dueFrames(t).single().bytes, t)
+        assertEquals(Event.ContactAwake(aInB), e)
+        a.close()
+        b.close()
+    }
+
     /** Gniazdo TCP → łącze lokalne rdzenia, jak w [LocalTransport]. */
     private class TestLink(val socket: java.net.Socket) : io.github.pioterbee.prometh.core.LinkIo {
         override fun write(data: ByteArray): Boolean = try {

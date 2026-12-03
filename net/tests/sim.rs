@@ -301,3 +301,48 @@ async fn file_streams_over_wire_protocol_in_windows() {
     ania.core().export_file(&fid, &out).unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), original);
 }
+
+/// Tryb oszczędzania baterii (US-4.4): telefon budzi się, daje znać,
+/// a kontakt od razu oddaje zaległe wiadomości — bez czekania na ponowienie.
+#[tokio::test]
+async fn saver_wakeup_pulls_waiting_messages() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+    let qr = ania
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let ania_id = bartek.core().accept_invite(&qr, now_ms()).unwrap();
+    settle(&bartek, &ania).await;
+    let bartek_id = ania.core().contacts().unwrap()[0].id;
+    bartek
+        .core()
+        .send_text(ania_id, "rozmawialiśmy", None, now_ms())
+        .unwrap();
+    settle(&bartek, &ania).await;
+
+    // Ania śpi (tryb oszczędny); Bartek pisze, próba się nie udaje.
+    net.offline.lock().unwrap().push("ania.onion".into());
+    bartek
+        .core()
+        .send_text(ania_id, "jesteś?", None, now_ms())
+        .unwrap();
+    bartek.flush().await;
+    assert!(bartek.core().due_frames(now_ms()).unwrap().is_empty());
+
+    // Ania się budzi i daje znać — Bartek od razu wysyła kolejkę.
+    net.offline.lock().unwrap().clear();
+    assert_eq!(ania.core().announce_awake(now_ms()).unwrap(), 1);
+    ania.flush().await;
+    assert!(!bartek.core().due_frames(now_ms()).unwrap().is_empty());
+    bartek.flush().await;
+    let texts: Vec<_> = ania
+        .core()
+        .messages(bartek_id)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(texts, ["rozmawialiśmy", "jesteś?"]);
+}
