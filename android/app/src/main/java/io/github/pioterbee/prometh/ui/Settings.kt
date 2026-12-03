@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.github.pioterbee.prometh.AppState
 import io.github.pioterbee.prometh.PENDING_ONION
+import io.github.pioterbee.prometh.Prefs
 
 /** Ustawienia: profil, potwierdzenia przeczytania, informacje. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +97,20 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                     )
                 }
                 Switch(checked = receipts, onCheckedChange = { on -> mutate { core.setReadReceipts(on) } })
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Ochrona ekranu", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Blokuje zrzuty i nagrywanie ekranu, ukrywa podgląd w ostatnich aplikacjach.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(checked = AppState.secureScreen, onCheckedChange = { on ->
+                    Prefs.setSecureScreen(context, on)
+                    AppState.secureScreen = on
+                })
             }
 
             Card(Modifier.fillMaxWidth()) {

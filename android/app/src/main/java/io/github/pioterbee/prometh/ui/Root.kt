@@ -37,7 +37,8 @@ sealed interface Screen {
     data object AddContact : Screen
     data object Settings : Screen
     data object Backup : Screen
-    data class Chat(val contactId: Long) : Screen
+    data class Chat(val contactId: Long, val focus: String? = null) : Screen
+    data object Search : Screen
     data class ContactInfo(val contactId: Long) : Screen
 }
 
@@ -114,7 +115,8 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
             Prefs.setOnboardingDone(context, false)
             onboardingDone = false
         })
-        is Screen.Chat -> ChatScreen(nav, s.contactId)
+        is Screen.Chat -> ChatScreen(nav, s.contactId, s.focus)
+        Screen.Search -> SearchScreen(nav)
         is Screen.ContactInfo -> ContactInfoScreen(nav, s.contactId)
     }
 

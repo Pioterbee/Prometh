@@ -33,6 +33,9 @@ pub const MAX_CAPTION_CHARS: usize = 2000;
 /// Dozwolone reakcje (US-3.5).
 pub const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
+/// Dozwolone czasy znikania wiadomości w sekundach (US-7.1): 5 min, 1 h, 1 dzień, 7 dni.
+pub const DISAPPEARING_OPTIONS: [u32; 4] = [300, 3600, 86_400, 604_800];
+
 /// Po tylu dniach niedostarczona wiadomość jest oznaczana jako nieudana (US-4.1).
 pub const OUTBOX_EXPIRY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -89,6 +92,8 @@ pub struct Contact {
     pub last_seen: Option<i64>,
     /// Trwa odnawianie sesji szyfrowania (np. po przeniesieniu na nowy telefon).
     pub renewing_session: bool,
+    /// Czas znikania wiadomości w rozmowie w sekundach; 0 = wyłączone (US-7.1).
+    pub disappear_secs: u32,
 }
 
 /// Kontakt uznajemy za osiągalnego, jeśli połączenie było w ciągu tylu ms.
@@ -157,6 +162,21 @@ pub struct Message {
     pub attachment: Option<Attachment>,
     /// Reakcje: moja i kontaktu.
     pub reactions: Vec<Reaction>,
+    /// Komunikat systemowy (np. „włączono znikające wiadomości”), nie wiadomość.
+    pub system: bool,
+    /// Kiedy wiadomość zniknie (ms od epoki), jeśli jest znikająca i odliczanie trwa.
+    pub expires_at: Option<i64>,
+}
+
+/// Wynik wyszukiwania (US-6.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub contact_id: ContactId,
+    pub message_id: MessageId,
+    pub outgoing: bool,
+    pub sent_at: i64,
+    /// Fragment wiadomości wokół znalezionego słowa.
+    pub snippet: String,
 }
 
 /// Plik dołączony do wiadomości.
@@ -263,6 +283,8 @@ pub enum Event {
         contact_id: ContactId,
         message_id: MessageId,
     },
+    /// Kontakt zmienił czas znikania wiadomości w rozmowie.
+    DisappearingChanged { contact_id: ContactId, seconds: u32 },
     /// Kontakt przeniósł konto na nowe urządzenie (US-6.4).
     ContactChangedDevice { contact_id: ContactId },
     /// Ta sama ramka lub wiadomość przyszła drugi raz — zignorowana.

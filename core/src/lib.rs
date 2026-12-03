@@ -24,6 +24,7 @@
 //! ```
 
 mod backup;
+mod disappearing;
 mod error;
 mod files;
 mod frame;
@@ -31,16 +32,19 @@ mod invite;
 mod messenger;
 mod protocol;
 mod safety;
+mod search;
 mod store;
 mod types;
 
 pub use backup::{is_safe_relative_path, BackupFile, MIN_BACKUP_PASSWORD_CHARS};
+pub use disappearing::describe as describe_disappearing;
 pub use error::{Error, Result};
 pub use files::sanitize_file_name;
 pub use frame::{FRAME_SIZES, MAX_PAYLOAD};
 pub use invite::{Invite, InviteKind, INVITE_PREFIX};
 pub use messenger::Prometh;
 pub use protocol::{MessageId, PROTOCOL_VERSION};
+pub use search::fold as fold_for_search;
 pub use types::*;
 
 /// Szczegóły protokołu udostępnione testom i narzędziom (fuzzing, TS-3).

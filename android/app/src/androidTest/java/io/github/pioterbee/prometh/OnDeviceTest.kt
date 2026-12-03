@@ -143,6 +143,38 @@ class OnDeviceTest {
     }
 
     @Test
+    fun searchAndDisappearingOnDevice() {
+        val a = PromethCore.open(freshDb("sa"), ByteArray(32) { 9 })
+        val b = PromethCore.open(freshDb("sb"), ByteArray(32) { 10 })
+        a.setProfile("Ania", "a.onion")
+        b.setProfile("Bartek", "b.onion")
+        val t = System.currentTimeMillis()
+        fun pump(from: PromethCore, to: PromethCore) {
+            from.dueFrames(t).forEach { f -> to.receiveFrame(f.bytes, t); from.frameSent(f.outboxId, t) }
+        }
+        val aInB = b.acceptInvite(a.createInvite(InviteKind.QR, qrInviteTtlMs(), t), t)
+        repeat(3) { pump(b, a); pump(a, b) }
+        val bInA = a.contacts().single().id
+
+        b.sendText(aInB, "Widzimy się w Łodzi o 18:00", null, t)
+        pump(b, a)
+        val hits = a.search("lodzi", 10u)
+        assertEquals(1, hits.size)
+        assertTrue(hits[0].snippet.contains("Łodzi"))
+
+        a.setDisappearing(bInA, 300u, t)
+        pump(a, b)
+        assertEquals(300u, b.contact(aInB).disappearSecs)
+        val id = b.sendText(aInB, "znikam", null, t)
+        pump(b, a)
+        a.markRead(bInA, listOf(id), t)
+        assertEquals(1u, a.purgeExpired(t + 300_000))
+        assertTrue(a.messages(bInA).none { it.id == id })
+        a.close()
+        b.close()
+    }
+
+    @Test
     fun wrongDatabaseKeyIsDetected() {
         val path = freshDb("k")
         PromethCore.open(path, ByteArray(32) { 5 }).close()

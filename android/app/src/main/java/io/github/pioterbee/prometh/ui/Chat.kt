@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -69,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.pioterbee.prometh.AppState
@@ -87,7 +89,7 @@ import java.io.File
 /** Rozmowa z kontaktem (US-3.1–3.5). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(nav: Navigator, contactId: Long) {
+fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
     val revision = AppState.revision
     val contact = remember(revision) { runCatching { core.contact(contactId) }.getOrNull() }
     if (contact == null) {
@@ -116,8 +118,27 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
         }.map { it.id }
         if (unread.isNotEmpty()) mutate { core.markRead(contactId, unread, now()) }
     }
+    var highlighted by remember { mutableStateOf(focus) }
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isEmpty()) return@LaunchedEffect
+        val target = highlighted?.let { id -> messages.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+        listState.animateScrollToItem(target ?: messages.lastIndex)
+    }
+    LaunchedEffect(highlighted) {
+        if (highlighted != null) {
+            kotlinx.coroutines.delay(2500)
+            highlighted = null
+        }
+    }
+
+    // Znikające wiadomości: sprzątanie co kilka sekund, gdy coś ma czas wygaśnięcia.
+    val hasExpiring = messages.any { it.expiresAt != null }
+    LaunchedEffect(hasExpiring) {
+        while (hasExpiring) {
+            kotlinx.coroutines.delay(5000)
+            val removed = withContext(Dispatchers.IO) { runCatching { core.purgeExpired(now()) }.getOrDefault(0u) }
+            if (removed > 0u) AppState.changed()
+        }
     }
 
     // Wybór pliku lub zdjęcia (US-3.4).
@@ -159,7 +180,10 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
                         Avatar(contact.displayName, size = 36)
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(contact.displayName)
+                            Text(
+                                contact.displayName +
+                                    if (contact.disappearSecs > 0u) " ⏱" else "",
+                            )
                             availability(contact)?.let {
                                 Text(
                                     it,
@@ -265,10 +289,21 @@ fun ChatScreen(nav: Navigator, contactId: Long) {
                 contentPadding = PaddingValues(12.dp),
             ) {
                 itemsIndexed(messages, key = { _, m -> m.id }) { _, m ->
+                    if (m.system) {
+                        Text(
+                            m.text,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        )
+                        return@itemsIndexed
+                    }
                     val quoted = m.replyTo?.let { byId[it] }
                     Bubble(
                         m = m,
                         contact = contact,
+                        highlighted = m.id == highlighted,
                         quoted = quoted?.value,
                         onQuoteClick = { quoted?.index?.let { i -> scope.launch { listState.animateScrollToItem(i) } } },
                         onReply = { replyTo = m },
@@ -342,6 +377,7 @@ private fun InfoBanner(text: String) {
 private fun Bubble(
     m: Message,
     contact: Contact,
+    highlighted: Boolean,
     quoted: Message?,
     onQuoteClick: () -> Unit,
     onReply: () -> Unit,
@@ -351,6 +387,7 @@ private fun Bubble(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<File?>(null) }
     val att = m.attachment
     val canOpen = att != null && (mine || att.complete)
@@ -381,8 +418,11 @@ private fun Bubble(
                 Modifier.widthIn(max = 300.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(
-                        if (mine) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant,
+                        when {
+                            highlighted -> MaterialTheme.colorScheme.tertiaryContainer
+                            mine -> MaterialTheme.colorScheme.primaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
                     )
                     .combinedClickable(
                         onClick = {
@@ -453,6 +493,13 @@ private fun Bubble(
                 }
                 if (m.text.isNotBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    m.expiresAt?.let { exp ->
+                        Text(
+                            "⏱ " + remaining(exp) + " ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         formatTime(m.sentAt),
                         style = MaterialTheme.typography.labelSmall,
@@ -507,6 +554,10 @@ private fun Bubble(
                             ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
                     })
                 }
+                DropdownMenuItem(text = { Text("Usuń u mnie") }, onClick = {
+                    menu = false
+                    confirmDelete = true
+                })
                 if (canOpen) {
                     DropdownMenuItem(text = { Text("Zapisz na telefonie") }, onClick = {
                         menu = false
@@ -518,5 +569,36 @@ private fun Bubble(
                 }
             }
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Usunąć wiadomość?") },
+            text = {
+                Text(
+                    "Wiadomość" + (if (att != null) " i plik znikną" else " zniknie") +
+                        " tylko z tego telefonu. U ${contact.displayName} zostaje.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    mutate { core.deleteMessage(m.id) }.onFailure { onError(it.userMessage()) }
+                }) { Text("Usuń") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Anuluj") } },
+        )
+    }
+}
+
+/** Czas do zniknięcia wiadomości, np. „4 min”, „23 godz.”. */
+private fun remaining(expiresAt: Long): String {
+    val s = ((expiresAt - now()) / 1000).coerceAtLeast(0)
+    return when {
+        s < 60 -> "${s} s"
+        s < 3600 -> "${s / 60} min"
+        s < 86_400 -> "${s / 3600} godz."
+        else -> "${s / 86_400} dni"
     }
 }

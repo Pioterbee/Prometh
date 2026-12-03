@@ -17,6 +17,7 @@ use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig,
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
+use crate::disappearing;
 use crate::error::{Error, Result};
 use crate::files;
 use crate::frame::{Frame, Payload};
@@ -371,11 +372,12 @@ impl Prometh {
             created_at: r.get(6)?,
             last_seen: r.get(7)?,
             renewing_session: r.get(8)?,
+            disappear_secs: r.get(9)?,
         })
     }
 
     const CONTACT_COLUMNS: &'static str =
-        "id, name, local_name, onion, state, verified, created_at, last_seen, reset_nonce IS NOT NULL";
+        "id, name, local_name, onion, state, verified, created_at, last_seen, reset_nonce IS NOT NULL, disappear_secs";
 
     /// Wszystkie kontakty, alfabetycznie.
     pub fn contacts(&self) -> Result<Vec<Contact>> {
@@ -713,6 +715,7 @@ impl Prometh {
                 changed.push(*id);
             }
         }
+        disappearing::start_countdown(&tx, &changed, now, false)?;
         if let (Some(session), false) = (session.as_mut(), changed.is_empty()) {
             let message =
                 session.encrypt(Envelope::new(Body::Read { ids: changed }).to_bytes()?)?;
@@ -802,6 +805,7 @@ impl Prometh {
     /// Najpierw oznacza jako nieudane wiadomości starsze niż 30 dni.
     pub fn due_frames(&mut self, now: i64) -> Result<Vec<OutgoingFrame>> {
         self.expire_outbox(now)?;
+        self.purge_expired(now)?;
         self.materialize_file_chunks(now)?;
         let mut stmt = self.conn.prepare(
             "SELECT o.id, o.contact_id, c.onion, o.frame FROM outbox o
@@ -1220,6 +1224,7 @@ impl Prometh {
                 }
             }
             Body::Delivered { ids } => {
+                disappearing::start_countdown(&tx, &ids, now, false)?;
                 for id in &ids {
                     tx.execute(
                         "UPDATE messages SET status = ?1
@@ -1243,6 +1248,7 @@ impl Prometh {
             Body::Read { ids } => {
                 // Wyłączone potwierdzenia = nie pokazujemy też cudzych (US-3.3).
                 if Self::read_receipts_tx(&tx)? {
+                    disappearing::start_countdown(&tx, &ids, now, true)?;
                     for id in &ids {
                         tx.execute(
                             "UPDATE messages SET status = ?1
@@ -1294,7 +1300,13 @@ impl Prometh {
             Body::Reaction { target, emoji } if state == ContactState::Active => {
                 files::receive_reaction(&tx, contact_id, target, emoji)?
             }
-            Body::FileOffer { .. } | Body::FileChunk { .. } | Body::Reaction { .. } => {
+            Body::SetDisappearing { seconds } if state == ContactState::Active => {
+                disappearing::receive(&tx, contact_id, seconds, now)?
+            }
+            Body::FileOffer { .. }
+            | Body::FileChunk { .. }
+            | Body::Reaction { .. }
+            | Body::SetDisappearing { .. } => {
                 drop(tx);
                 if replaced {
                     self.reload_account()?;
@@ -1570,7 +1582,8 @@ impl Prometh {
                     CASE WHEN m.outgoing = 1
                          THEN f.next_chunk - (SELECT count(*) FROM outbox o
                                               WHERE o.message_id = m.id AND o.seq >= 0)
-                         ELSE f.received_chunks END
+                         ELSE f.received_chunks END,
+                    m.kind, m.expire_at
              FROM messages m LEFT JOIN files f ON f.message_id = m.id
              WHERE m.contact_id = ?1 ORDER BY m.sent_at, m.rowid",
         )?;
@@ -1614,6 +1627,8 @@ impl Prometh {
                 reply_to: reply_to.and_then(|v| v.as_slice().try_into().ok()),
                 attachment,
                 reactions: Vec::new(),
+                system: r.get::<_, i64>(14)? == 2,
+                expires_at: r.get(15)?,
             })
         })?;
         let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;

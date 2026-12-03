@@ -139,6 +139,7 @@ pub struct Contact {
     pub created_at: i64,
     pub last_seen: Option<i64>,
     pub renewing_session: bool,
+    pub disappear_secs: u32,
 }
 
 impl From<core::Contact> for Contact {
@@ -146,6 +147,7 @@ impl From<core::Contact> for Contact {
         Contact {
             last_seen: c.last_seen,
             renewing_session: c.renewing_session,
+            disappear_secs: c.disappear_secs,
             display_name: c.display_name().to_owned(),
             id: c.id,
             name: c.name,
@@ -186,6 +188,17 @@ pub struct Message {
     pub reply_to: Option<String>,
     pub attachment: Option<Attachment>,
     pub reactions: Vec<Reaction>,
+    pub system: bool,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SearchHit {
+    pub contact_id: i64,
+    pub message_id: String,
+    pub outgoing: bool,
+    pub sent_at: i64,
+    pub snippet: String,
 }
 
 impl From<core::Message> for Message {
@@ -215,6 +228,8 @@ impl From<core::Message> for Message {
                     from_me: r.from_me,
                 })
                 .collect(),
+            system: m.system,
+            expires_at: m.expires_at,
         }
     }
 }
@@ -307,6 +322,10 @@ pub enum Event {
         contact_id: i64,
         message_id: String,
     },
+    DisappearingChanged {
+        contact_id: i64,
+        seconds: u32,
+    },
     Duplicate,
     Rejected {
         reason: RejectReason,
@@ -365,6 +384,13 @@ impl From<core::Event> for Event {
                 contact_id,
                 message_id: hex(&message_id),
             },
+            E::DisappearingChanged {
+                contact_id,
+                seconds,
+            } => Event::DisappearingChanged {
+                contact_id,
+                seconds,
+            },
             E::Duplicate => Event::Duplicate,
             E::Rejected(r) => Event::Rejected { reason: r.into() },
         }
@@ -397,6 +423,18 @@ pub fn reachable_window_ms() -> i64 {
 #[uniffi::export]
 pub fn max_file_size() -> u64 {
     core::MAX_FILE_SIZE
+}
+
+/// Dozwolone czasy znikania wiadomości w sekundach (bez 0 = wyłączone).
+#[uniffi::export]
+pub fn disappearing_options() -> Vec<u32> {
+    core::DISAPPEARING_OPTIONS.to_vec()
+}
+
+/// Opis czasu znikania po polsku („1 godzina”).
+#[uniffi::export]
+pub fn describe_disappearing(seconds: u32) -> String {
+    core::describe_disappearing(seconds).to_string()
 }
 
 /// Dozwolone reakcje, w kolejności wyświetlania.
@@ -709,6 +747,38 @@ impl PromethCore {
     ) -> Result<()> {
         let id = unhex_id(&message_id)?;
         Ok(self.lock().react(contact_id, &id, &emoji, now)?)
+    }
+
+    /// Czas znikania wiadomości w rozmowie (0 = wyłączone).
+    pub fn set_disappearing(&self, contact_id: i64, seconds: u32, now: i64) -> Result<()> {
+        Ok(self.lock().set_disappearing(contact_id, seconds, now)?)
+    }
+
+    /// Usuwa wiadomości, których czas znikania minął. Zwraca ich liczbę.
+    pub fn purge_expired(&self, now: i64) -> Result<u32> {
+        Ok(self.lock().purge_expired(now)? as u32)
+    }
+
+    /// Wyszukiwanie w historii, najnowsze najpierw.
+    pub fn search(&self, query: String, limit: u32) -> Result<Vec<SearchHit>> {
+        Ok(self
+            .lock()
+            .search(&query, limit)?
+            .into_iter()
+            .map(|h| SearchHit {
+                contact_id: h.contact_id,
+                message_id: hex(&h.message_id),
+                outgoing: h.outgoing,
+                sent_at: h.sent_at,
+                snippet: h.snippet,
+            })
+            .collect())
+    }
+
+    /// Usuwa wiadomość tylko na tym telefonie.
+    pub fn delete_message(&self, message_id: String) -> Result<()> {
+        let id = unhex_id(&message_id)?;
+        Ok(self.lock().delete_message(&id)?)
     }
 
     pub fn mark_read(&self, contact_id: i64, ids: Vec<String>, now: i64) -> Result<()> {

@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -96,6 +96,15 @@ pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
          PRAGMA secure_delete = ON;",
     )?;
 
+    // Funkcja ujednolicająca tekst do wyszukiwania (używana w wyzwalaczach indeksu).
+    conn.create_scalar_function(
+        "prometh_fold",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(crate::search::fold(&ctx.get::<String>(0)?)),
+    )?;
+
     migrate(&conn)?;
     Ok(conn)
 }
@@ -153,6 +162,44 @@ fn migrate(conn: &Connection) -> Result<()> {
              );
              CREATE INDEX outbox_by_message ON outbox(message_id);
              PRAGMA user_version = 3;
+             COMMIT;",
+        )?;
+    }
+    if version < 4 {
+        // v4: znikające wiadomości (US-7.1) i wyszukiwanie pełnotekstowe (US-6.2).
+        // Indeks trzyma tekst po ujednoliceniu (małe litery, bez polskich znaków)
+        // — w zaszyfrowanej bazie, jak wszystko inne.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE contacts ADD COLUMN disappear_secs INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE messages ADD COLUMN ephemeral_secs INTEGER;
+             ALTER TABLE messages ADD COLUMN expire_at INTEGER;
+             CREATE INDEX messages_expiry ON messages(expire_at) WHERE expire_at IS NOT NULL;
+             CREATE VIRTUAL TABLE messages_fts USING fts5(
+                 text, mid UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
+             );
+             -- Znikanie: wiadomość zapamiętuje czas obowiązujący w rozmowie w chwili zapisu.
+             CREATE TRIGGER messages_ephemeral AFTER INSERT ON messages WHEN new.kind != 2 BEGIN
+                 UPDATE messages SET ephemeral_secs =
+                     (SELECT nullif(disappear_secs, 0) FROM contacts WHERE id = new.contact_id)
+                 WHERE id = new.id;
+             END;
+             CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages WHEN new.kind != 2 BEGIN
+                 INSERT INTO messages_fts (text, mid) VALUES (prometh_fold(new.body), new.id);
+             END;
+             CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+                 DELETE FROM messages_fts WHERE mid = old.id;
+             END;
+             CREATE TRIGGER files_fts_insert AFTER INSERT ON files BEGIN
+                 DELETE FROM messages_fts WHERE mid = new.message_id;
+                 INSERT INTO messages_fts (text, mid)
+                     SELECT prometh_fold(m.body || ' ' || new.name), m.id
+                     FROM messages m WHERE m.id = new.message_id;
+             END;
+             INSERT INTO messages_fts (text, mid)
+                 SELECT prometh_fold(m.body || ' ' || coalesce(f.name, '')), m.id
+                 FROM messages m LEFT JOIN files f ON f.message_id = m.id;
+             PRAGMA user_version = 4;
              COMMIT;",
         )?;
     }

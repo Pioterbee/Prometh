@@ -8,6 +8,8 @@
 //! Treści plików nie ma w kopii (mogłaby mieć setki MB) — wiadomość z plikiem
 //! wraca jako tekst z nazwą pliku i informacją, że pliku nie ma w kopii.
 //!
+//! Znikających wiadomości (US-7.1) ani komunikatów systemowych nie ma w kopii.
+//!
 //! Sesji Olm celowo **nie** ma w kopii: stan ratchetu z kopii byłby nieaktualny.
 //! Po przywróceniu rdzeń sam odnawia sesje ze wszystkimi kontaktami
 //! ([`Prometh::renew_session`]), a niedostarczone wiadomości wysyła ponownie.
@@ -196,6 +198,7 @@ impl Prometh {
                         m.sent_at, m.received_at, m.status, m.reply_to
                  FROM messages m JOIN contacts c ON c.id = m.contact_id
                  LEFT JOIN files f ON f.message_id = m.id
+                 WHERE m.ephemeral_secs IS NULL AND m.kind != 2
                  ORDER BY m.rowid",
             )?;
             let rows = stmt.query_map([], |r| {
