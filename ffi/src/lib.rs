@@ -111,6 +111,34 @@ impl From<core::ContactState> for ContactState {
     }
 }
 
+/// Droga wiadomości (US-5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Route {
+    Tor,
+    Bluetooth,
+    Wifi,
+}
+
+impl From<core::Route> for Route {
+    fn from(r: core::Route) -> Self {
+        match r {
+            core::Route::Tor => Route::Tor,
+            core::Route::Bluetooth => Route::Bluetooth,
+            core::Route::Wifi => Route::Wifi,
+        }
+    }
+}
+
+impl From<Route> for core::Route {
+    fn from(r: Route) -> Self {
+        match r {
+            Route::Tor => core::Route::Tor,
+            Route::Bluetooth => core::Route::Bluetooth,
+            Route::Wifi => core::Route::Wifi,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum MessageStatus {
     Pending,
@@ -198,6 +226,8 @@ pub struct Message {
     /// Moja wiadomość grupowa: do ilu członków dotarła.
     pub delivered_to: Option<u32>,
     pub recipients: Option<u32>,
+    /// Którą drogą dotarła lub wyszła (US-5.3); None = nieznana (sprzed etapu 9).
+    pub route: Option<Route>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -271,6 +301,7 @@ impl From<core::Message> for Message {
             group_id: m.group_id.as_ref().map(|g| hex(g)),
             delivered_to: m.deliveries.map(|d| d.delivered),
             recipients: m.deliveries.map(|d| d.total),
+            route: m.route.map(Into::into),
         }
     }
 }
@@ -997,6 +1028,25 @@ impl PromethCore {
         Ok(self.lock().delete_group(&unhex_id(&group_id)?, now)?)
     }
 
+    // --------------------------------------------------------------
+    // Tryb lokalny (US-5.1–5.3, US-2.5)
+    // --------------------------------------------------------------
+
+    /// Moje bieżące oznaczenie do ogłaszania w pobliżu (8 bajtów, zmienia się co 15 min).
+    pub fn nearby_token(&self, now: i64) -> Result<Vec<u8>> {
+        Ok(self.lock().nearby_token(now)?.to_vec())
+    }
+
+    /// Który kontakt ogłasza to oznaczenie (None = obcy).
+    pub fn match_nearby_token(&self, token: Vec<u8>, now: i64) -> Result<Option<i64>> {
+        Ok(self.lock().match_nearby_token(&token, now)?)
+    }
+
+    /// Wizytówka dla osób w pobliżu: zaproszenie ważne 5 minut, wymagające akceptacji.
+    pub fn nearby_card(&self, now: i64) -> Result<String> {
+        Ok(self.lock().nearby_card(now)?)
+    }
+
     pub fn messages(&self, contact_id: i64) -> Result<Vec<Message>> {
         Ok(self
             .lock()
@@ -1089,6 +1139,95 @@ impl From<net::NetStatus> for NetworkStatus {
 pub trait NetListener: Send + Sync {
     fn on_event(&self, event: Event);
     fn on_status(&self, status: NetworkStatus);
+    /// Zmieniła się lista kontaktów połączonych bezpośrednio (Bluetooth, Wi-Fi).
+    fn on_nearby(&self, peers: Vec<NearbyPeer>);
+}
+
+/// Kontakt połączony bezpośrednio.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NearbyPeer {
+    pub contact_id: i64,
+    pub route: Route,
+}
+
+impl From<net::NearbyPeer> for NearbyPeer {
+    fn from(p: net::NearbyPeer) -> Self {
+        NearbyPeer {
+            contact_id: p.contact_id,
+            route: p.route.into(),
+        }
+    }
+}
+
+/// Rodzaj łącza lokalnego.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum LinkMode {
+    /// Łączę się z rozpoznanym kontaktem.
+    Contact,
+    /// Wymieniam wizytówki z osobą w pobliżu.
+    Card,
+    /// Ktoś łączy się ze mną.
+    Accept,
+}
+
+impl From<LinkMode> for net::LinkMode {
+    fn from(m: LinkMode) -> Self {
+        match m {
+            LinkMode::Contact => net::LinkMode::Contact,
+            LinkMode::Card => net::LinkMode::Card,
+            LinkMode::Accept => net::LinkMode::Accept,
+        }
+    }
+}
+
+/// Gniazdo Bluetooth albo TCP po stronie aplikacji.
+/// Metody są wywoływane z wątku sieci i mogą blokować.
+#[uniffi::export(with_foreign)]
+pub trait LinkIo: Send + Sync {
+    /// Zapisuje bajty do gniazda; false = gniazdo zamknięte.
+    fn write(&self, data: Vec<u8>) -> bool;
+    /// Rdzeń skończył z tym łączem — zamknij gniazdo.
+    /// (Nie `close`: ta nazwa jest zajęta przez `AutoCloseable` w Kotlinie.)
+    fn shutdown(&self);
+    /// Wizytówka osoby w pobliżu (US-2.5).
+    fn on_card(&self, card: String);
+}
+
+struct CardAdapter(Arc<dyn LinkIo>);
+
+impl net::CardSink for CardAdapter {
+    fn on_card(&self, card: String) {
+        self.0.on_card(card);
+    }
+}
+
+/// Łącze lokalne: aplikacja przekazuje tu bajty odczytane z gniazda.
+#[derive(uniffi::Object)]
+pub struct LocalLink {
+    incoming: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+}
+
+#[uniffi::export]
+impl LocalLink {
+    /// Bajty odczytane z gniazda.
+    pub fn received(&self, data: Vec<u8>) {
+        if let Some(tx) = self
+            .incoming
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(data);
+        }
+    }
+
+    /// Gniazdo zostało zamknięte (np. telefon się oddalił).
+    pub fn closed(&self) {
+        self.incoming
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+    }
 }
 
 struct ListenerAdapter(Arc<dyn NetListener>);
@@ -1099,6 +1238,10 @@ impl net::Listener for ListenerAdapter {
     }
     fn on_status(&self, status: net::NetStatus) {
         self.0.on_status(status.into());
+    }
+    fn on_nearby(&self, peers: Vec<net::NearbyPeer>) {
+        self.0
+            .on_nearby(peers.into_iter().map(Into::into).collect());
     }
 }
 
@@ -1141,6 +1284,65 @@ impl Network {
 
     pub fn stop(&self) {
         self.inner.stop();
+    }
+
+    /// Kontakty połączone teraz bezpośrednio.
+    pub fn nearby(&self) -> Vec<NearbyPeer> {
+        self.inner.nearby().into_iter().map(Into::into).collect()
+    }
+
+    /// Widoczność dla osób w pobliżu: wizytówka (z `nearby_card`) albo None.
+    pub fn set_visible_card(&self, card: Option<String>) {
+        self.inner.set_visible_card(card);
+    }
+
+    /// Uruchamia łącze lokalne na gnieździe aplikacji (Bluetooth albo TCP w sieci Wi-Fi).
+    pub fn open_link(&self, route: Route, mode: LinkMode, io: Arc<dyn LinkIo>) -> Arc<LocalLink> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let link = Arc::new(LocalLink {
+            incoming: Mutex::new(Some(tx)),
+        });
+        let Some(rt) = self.inner.runtime_handle() else {
+            io.shutdown();
+            return link;
+        };
+        let (ours, theirs) = tokio::io::duplex(256 * 1024);
+        let (mut theirs_r, mut theirs_w) = tokio::io::split(theirs);
+
+        // Gniazdo → rdzeń.
+        rt.spawn(async move {
+            while let Some(data) = rx.recv().await {
+                if theirs_w.write_all(&data).await.is_err() {
+                    break;
+                }
+            }
+            let _ = theirs_w.shutdown().await;
+        });
+        // Rdzeń → gniazdo (zapis blokujący w wątku pomocniczym).
+        let writer_io = io.clone();
+        rt.spawn(async move {
+            let mut buf = vec![0u8; 32 * 1024];
+            loop {
+                let n = match theirs_r.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let data = buf[..n].to_vec();
+                let io = writer_io.clone();
+                let ok = tokio::task::spawn_blocking(move || io.write(data))
+                    .await
+                    .unwrap_or(false);
+                if !ok {
+                    break;
+                }
+            }
+            writer_io.shutdown();
+        });
+        self.inner
+            .spawn_link(ours, route.into(), mode.into(), Arc::new(CardAdapter(io)));
+        link
     }
 }
 
@@ -1211,6 +1413,126 @@ mod tests {
             b"sekret"
         );
         assert!(!tor2.join("state.json").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct Quiet;
+    impl NetListener for Quiet {
+        fn on_event(&self, _: Event) {}
+        fn on_status(&self, _: NetworkStatus) {}
+        fn on_nearby(&self, _: Vec<NearbyPeer>) {}
+    }
+
+    /// Gniazdo w pamięci, jak w aplikacji: zapis po jednej stronie trafia
+    /// do `received` drugiej (z osobnego wątku, jak wątek czytający gniazdo).
+    struct PipeIo {
+        other: Mutex<Option<Arc<LocalLink>>>,
+        tx: Mutex<std::sync::mpsc::Sender<Option<Vec<u8>>>>,
+    }
+    impl LinkIo for PipeIo {
+        fn write(&self, data: Vec<u8>) -> bool {
+            self.tx.lock().unwrap().send(Some(data)).is_ok()
+        }
+        fn shutdown(&self) {
+            let _ = self.tx.lock().unwrap().send(None);
+        }
+        fn on_card(&self, _: String) {}
+    }
+
+    fn pipe() -> (Arc<PipeIo>, std::sync::mpsc::Receiver<Option<Vec<u8>>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            Arc::new(PipeIo {
+                other: Mutex::new(None),
+                tx: Mutex::new(tx),
+            }),
+            rx,
+        )
+    }
+
+    fn forward(rx: std::sync::mpsc::Receiver<Option<Vec<u8>>>, io: Arc<PipeIo>) {
+        std::thread::spawn(move || {
+            while let Ok(Some(data)) = rx.recv() {
+                if let Some(o) = io.other.lock().unwrap().as_ref() {
+                    o.received(data);
+                }
+            }
+            if let Some(o) = io.other.lock().unwrap().as_ref() {
+                o.closed();
+            }
+        });
+    }
+
+    /// Most bajtów między gniazdem aplikacji a rdzeniem: parowanie i wiadomość
+    /// przez łącze lokalne, bez internetu.
+    #[test]
+    fn local_link_bridge_pairs_and_delivers() {
+        let dir = std::env::temp_dir().join(format!("prometh-ffi-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = PromethCore::open(dir.join("a.db").display().to_string(), vec![1; 32]).unwrap();
+        let b = PromethCore::open(dir.join("b.db").display().to_string(), vec![2; 32]).unwrap();
+        a.set_profile("Ania".into(), "a.onion".into()).unwrap();
+        b.set_profile("Bartek".into(), "b.onion".into()).unwrap();
+        let net = |core: &Arc<PromethCore>, name: &str| {
+            Network::start(
+                core.clone(),
+                dir.join(format!("{name}-state")).display().to_string(),
+                dir.join(format!("{name}-cache")).display().to_string(),
+                Arc::new(Quiet),
+            )
+            .unwrap()
+        };
+        let (na, nb) = (net(&a, "a"), net(&b, "b"));
+
+        let now = net::now_ms();
+        let qr = a
+            .create_invite(InviteKind::Qr, qr_invite_ttl_ms(), now)
+            .unwrap();
+        let a_in_b = b.accept_invite(qr, now).unwrap();
+        let token = a.nearby_token(now).unwrap();
+        assert_eq!(b.match_nearby_token(token, now).unwrap(), Some(a_in_b));
+
+        let (io_b, rx_b) = pipe();
+        let (io_a, rx_a) = pipe();
+        let link_b = nb.open_link(Route::Bluetooth, LinkMode::Contact, io_b.clone());
+        let link_a = na.open_link(Route::Bluetooth, LinkMode::Accept, io_a.clone());
+        *io_b.other.lock().unwrap() = Some(link_a);
+        *io_a.other.lock().unwrap() = Some(link_b);
+        forward(rx_b, io_b);
+        forward(rx_a, io_a);
+
+        let wait = |what: &str, f: &dyn Fn() -> bool| {
+            for _ in 0..400 {
+                if f() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("nie doczekano się: {what}");
+        };
+        wait("parowanie", &|| {
+            matches!(b.contact(a_in_b).map(|c| c.state), Ok(ContactState::Active))
+        });
+        wait("w pobliżu", &|| {
+            nb.nearby().len() == 1 && na.nearby().len() == 1
+        });
+        let id = b
+            .send_text(a_in_b, "przez most".into(), None, net::now_ms())
+            .unwrap();
+        nb.flush();
+        wait("dostarczenie", &|| {
+            b.messages(a_in_b)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == id && matches!(m.status, MessageStatus::Delivered))
+        });
+        let b_in_a = a.contacts().unwrap()[0].id;
+        let got = a.messages(b_in_a).unwrap();
+        assert_eq!(got[0].text, "przez most");
+        assert_eq!(got[0].route, Some(Route::Bluetooth));
+
+        na.stop();
+        nb.stop();
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -461,6 +461,7 @@ private fun GroupBubble(
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var showDeliveries by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
@@ -511,7 +512,7 @@ private fun GroupBubble(
                 Text(m.text, style = MaterialTheme.typography.bodyLarge)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        formatTime(m.sentAt),
+                        formatTime(m.sentAt) + if (mine) "" else routeBadge(m.route),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -550,6 +551,12 @@ private fun GroupBubble(
                         showDeliveries = true
                     })
                 }
+                if (!mine) {
+                    DropdownMenuItem(text = { Text("Szczegóły") }, onClick = {
+                        menu = false
+                        details = true
+                    })
+                }
                 DropdownMenuItem(text = { Text("Usuń u mnie") }, onClick = {
                     menu = false
                     mutate { core.deleteMessage(m.id) }.onFailure { onError(it.userMessage()) }
@@ -558,6 +565,7 @@ private fun GroupBubble(
         }
     }
 
+    if (details) MessageDetailsDialog(m) { details = false }
     if (showDeliveries) {
         val list = remember(AppState.revision) {
             runCatching { core.groupMessageDeliveries(m.id) }.getOrDefault(emptyList())
@@ -814,6 +822,7 @@ private fun MemberRow(
                     "administrator".takeIf { m.admin },
                     "tylko w grupie".takeIf { !m.isContact },
                     "łączenie…".takeIf { !m.connected },
+                    nearbyLabel(m.contactId),
                 ).joinToString(" · ").ifEmpty { "członek" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

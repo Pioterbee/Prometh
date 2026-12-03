@@ -41,6 +41,7 @@ sealed interface Screen {
     data object Search : Screen
     data class ContactInfo(val contactId: Long) : Screen
     data object NewGroup : Screen
+    data object NearbyAdd : Screen
     data class GroupChat(val groupId: String, val focus: String? = null) : Screen
     data class GroupInfo(val groupId: String) : Screen
 }
@@ -131,6 +132,7 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
         Screen.Search -> SearchScreen(nav)
         is Screen.ContactInfo -> ContactInfoScreen(nav, s.contactId)
         Screen.NewGroup -> NewGroupScreen(nav)
+        Screen.NearbyAdd -> NearbyAddScreen(nav)
         is Screen.GroupChat -> GroupChatScreen(nav, s.groupId, s.focus)
         is Screen.GroupInfo -> GroupInfoScreen(nav, s.groupId)
     }

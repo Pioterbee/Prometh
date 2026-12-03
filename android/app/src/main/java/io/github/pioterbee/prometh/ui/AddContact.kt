@@ -137,6 +137,11 @@ fun AddContactScreen(nav: Navigator) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Skanuj kod znajomego") }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { nav.push(Screen.NearbyAdd) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Znajdź osobę obok (Bluetooth / Wi-Fi)") }
 
             error?.let {
                 Spacer(Modifier.height(12.dp))

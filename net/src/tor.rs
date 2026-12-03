@@ -114,6 +114,49 @@ impl TorNetwork {
         self.engine.request_flush();
     }
 
+    /// Uruchamia łącze lokalne (Bluetooth, Wi-Fi) na strumieniu podanym przez
+    /// aplikację. Działa także bez internetu — Tor nie jest do tego potrzebny.
+    pub fn spawn_link<S>(
+        &self,
+        stream: S,
+        route: prometh_core::Route,
+        mode: crate::local::LinkMode,
+        cards: Arc<dyn crate::local::CardSink>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        if let Some(rt) = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            let engine = self.engine.clone();
+            rt.spawn(async move {
+                let _ = engine.run_link(stream, route, mode, cards).await;
+            });
+        }
+    }
+
+    /// Uchwyt środowiska wykonawczego — do zadań pomocniczych łączy lokalnych.
+    pub fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|rt| rt.handle().clone())
+    }
+
+    /// Kontakty połączone teraz bezpośrednio.
+    pub fn nearby(&self) -> Vec<crate::engine::NearbyPeer> {
+        self.engine.nearby()
+    }
+
+    /// Widoczność dla osób w pobliżu (US-2.5): wizytówka albo None.
+    pub fn set_visible_card(&self, card: Option<String>) {
+        self.engine.set_visible_card(card);
+    }
+
     pub fn stop(&self) {
         if let Some(rt) = self
             .runtime

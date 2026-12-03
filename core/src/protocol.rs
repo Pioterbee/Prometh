@@ -31,6 +31,8 @@ pub enum Body {
         name: String,
         /// Sekret z zaproszenia — dowód, że nadawca je widział.
         invite_secret: [u8; 16],
+        /// Klucz, z którego zapraszający rozpozna mnie w pobliżu (US-5.1).
+        nearby_key: Option<[u8; 32]>,
     },
     /// Zapraszający przyjął kontakt; od teraz można wysyłać wiadomości.
     Accept,
@@ -87,6 +89,8 @@ pub enum Body {
     },
     /// Nadawca opuszcza grupę.
     GroupLeave { group_id: [u8; 16] },
+    /// Klucz, z którego kontakt rozpozna mnie w pobliżu (US-5.1).
+    NearbyKey { key: [u8; 32] },
 }
 
 /// Członek grupy w wiadomości od administratora: klucze i adres pozwalają

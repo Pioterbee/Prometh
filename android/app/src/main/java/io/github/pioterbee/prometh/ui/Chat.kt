@@ -184,7 +184,7 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                                 contact.displayName +
                                     if (contact.disappearSecs > 0u) " ⏱" else "",
                             )
-                            availability(contact)?.let {
+                            (nearbyLabel(contactId) ?: availability(contact))?.let {
                                 Text(
                                     it,
                                     style = MaterialTheme.typography.labelSmall,
@@ -391,6 +391,7 @@ private fun Bubble(
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<File?>(null) }
     val att = m.attachment
     val canOpen = att != null && (mine || att.complete)
@@ -504,7 +505,7 @@ private fun Bubble(
                         )
                     }
                     Text(
-                        formatTime(m.sentAt),
+                        formatTime(m.sentAt) + routeBadge(m.route),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -513,7 +514,8 @@ private fun Bubble(
                         Text(
                             when (m.status) {
                                 MessageStatus.PENDING ->
-                                    if (isReachable(contact)) "🕓" else "🕓 dotrze, gdy ${contact.displayName} będzie online"
+                                    if (isReachable(contact) || AppState.nearby.containsKey(contact.id)) "🕓"
+                                    else "🕓 dotrze, gdy ${contact.displayName} będzie online"
                                 MessageStatus.DELIVERED -> "✓"
                                 MessageStatus.READ -> "✓✓"
                                 MessageStatus.FAILED -> "nie wysłano — dotknij, aby ponowić"
@@ -557,6 +559,10 @@ private fun Bubble(
                             ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
                     })
                 }
+                DropdownMenuItem(text = { Text("Szczegóły") }, onClick = {
+                    menu = false
+                    details = true
+                })
                 DropdownMenuItem(text = { Text("Usuń u mnie") }, onClick = {
                     menu = false
                     confirmDelete = true
@@ -574,6 +580,7 @@ private fun Bubble(
         }
     }
 
+    if (details) MessageDetailsDialog(m) { details = false }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },

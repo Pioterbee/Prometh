@@ -143,9 +143,10 @@ fn move_to_new_phone_and_keep_talking() {
             contact_id: ania_id
         }
     );
+    // Dalej wiadomości i (bez śladu w historii) klucz w pobliżu z nowego telefonu.
     assert!(ev[1..]
         .iter()
-        .all(|e| matches!(e, Event::MessageReceived { .. })));
+        .all(|e| matches!(e, Event::MessageReceived { .. } | Event::Duplicate)));
     assert!(texts(&bartek, ania_id).contains(&"mam nowy telefon".to_string()));
 
     // Rozmowa w obie strony działa dalej.

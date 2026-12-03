@@ -7,13 +7,17 @@
 //!
 //! - [`wire`] — protokół na strumieniu (ramki z potwierdzeniami),
 //! - [`engine`] — wymiana ramek z rdzeniem, niezależna od Tora,
+//! - [`local`] — łącze bezpośrednie z telefonem obok (Bluetooth, Wi-Fi),
 //! - [`tor`] — uruchomienie Tora, własna usługa `.onion`, łączenie z kontaktami.
 
 pub mod engine;
+pub mod local;
 pub mod tor;
 pub mod wire;
 
 pub use engine::{
-    now_ms, BoxStream, ConnectFuture, Connector, Engine, Listener, NetPhase, NetStatus, SharedCore,
+    now_ms, BoxStream, ConnectFuture, Connector, Engine, Listener, NearbyPeer, NetPhase, NetStatus,
+    SharedCore,
 };
+pub use local::{CardSink, LinkMode};
 pub use tor::{TorNetwork, SERVICE_PORT};
