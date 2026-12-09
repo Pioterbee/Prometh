@@ -80,6 +80,8 @@ pub trait Listener: Send + Sync + 'static {
     fn on_status(&self, status: NetStatus);
     /// Zmieniła się lista kontaktów połączonych bezpośrednio.
     fn on_nearby(&self, _peers: Vec<NearbyPeer>) {}
+    /// Nie udało się wysłać ramek pod adres (diagnostyka; domyślnie nic).
+    fn on_send_failure(&self, _onion: &str, _error: &str) {}
 }
 
 /// Czas bieżący w ms od epoki.
@@ -127,6 +129,8 @@ pub struct Engine {
     pub(crate) local_flush: Notify,
     /// Wizytówka pokazywana osobom w pobliżu (US-2.5) — tylko gdy włączona widoczność.
     pub(crate) visible_card: Mutex<Option<String>>,
+    /// Adresy, do których właśnie trwa wysyłka (jedno połączenie na adres naraz).
+    busy: Mutex<HashSet<String>>,
     /// Limit na zestawienie połączenia (Tor potrafi potrzebować kilkudziesięciu sekund).
     pub connect_timeout: Duration,
     /// Limit na pojedynczą operację wejścia/wyjścia na otwartym połączeniu.
@@ -143,6 +147,7 @@ impl Engine {
             local: Mutex::new(HashMap::new()),
             local_flush: Notify::new(),
             visible_card: Mutex::new(None),
+            busy: Mutex::new(HashSet::new()),
             connect_timeout: Duration::from_secs(90),
             io_timeout: Duration::from_secs(60),
         })
@@ -295,12 +300,25 @@ impl Engine {
         onion: String,
         frames: Vec<OutgoingFrame>,
     ) -> usize {
-        let mut stream = match timeout(self.connect_timeout, connector.connect(&onion)).await {
-            Ok(Ok(s)) => s,
-            _ => {
-                self.fail(&frames);
-                return 0;
+        // Połączenie z adresem .onion czasem utyka na pierwszym obwodzie,
+        // a druga próba (nowe obwody) się udaje. Bez niej kolejna próba byłaby
+        // dopiero po odstępie ponawiania (30 s, 2 min, 10 min…).
+        let mut stream = None;
+        for _ in 0..2 {
+            match timeout(self.connect_timeout, connector.connect(&onion)).await {
+                Ok(Ok(s)) => {
+                    stream = Some(s);
+                    break;
+                }
+                Ok(Err(e)) => self.listener.on_send_failure(&onion, &e.to_string()),
+                Err(_) => self
+                    .listener
+                    .on_send_failure(&onion, "przekroczono czas łączenia"),
             }
+        }
+        let Some(mut stream) = stream else {
+            self.fail(&frames);
+            return 0;
         };
         let (mut reader, mut writer) = tokio::io::split(&mut stream);
         let write_all = async {
@@ -326,8 +344,13 @@ impl Engine {
             }
             acked
         };
-        let (_, acked) = tokio::join!(write_all, read_acks);
+        let (written, acked) = tokio::join!(write_all, read_acks);
         if acked < frames.len() {
+            let why = match written {
+                Err(e) => format!("zapis: {e}"),
+                Ok(()) => format!("potwierdzono {acked} z {}", frames.len()),
+            };
+            self.listener.on_send_failure(&onion, &why);
             self.fail(&frames[acked..]);
         }
         let _ = writer.shutdown().await;
@@ -343,21 +366,72 @@ impl Engine {
     }
 
     /// Pętla wysyłki: przegląda kolejkę co `interval` albo na żądanie.
+    ///
+    /// Każdy adres ma własne zadanie: wolny albo niedostępny odbiorca (łączenie
+    /// trwa do 90 s) nie wstrzymuje wiadomości do pozostałych (US-3.1).
     pub async fn run_flush_loop(
         self: Arc<Self>,
         connector: Arc<dyn Connector>,
         interval: Duration,
     ) {
         loop {
-            // Postęp (np. kolejne okno fragmentów pliku) — od razu następna porcja.
-            if self.flush_once(connector.as_ref()).await > 0 {
-                tokio::task::yield_now().await;
-                continue;
-            }
+            self.spawn_sends(&connector);
             tokio::select! {
                 _ = self.flush.notified() => {}
                 _ = tokio::time::sleep(interval) => {}
             }
+        }
+    }
+
+    /// Uruchamia wysyłkę do każdego adresu, do którego nic teraz nie idzie.
+    pub fn spawn_sends(self: &Arc<Self>, connector: &Arc<dyn Connector>) {
+        let frames = match self.core().due_frames(now_ms()) {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+        let frames: Vec<OutgoingFrame> = frames
+            .into_iter()
+            .filter(|f| !self.is_local(f.contact_id))
+            .collect();
+        let mut groups: BTreeMap<String, Vec<OutgoingFrame>> = BTreeMap::new();
+        for f in frames {
+            groups.entry(f.onion.clone()).or_default().push(f);
+        }
+        for (onion, frames) in groups {
+            let fresh = self
+                .busy
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(onion.clone());
+            if !fresh {
+                continue;
+            }
+            let frames = self.claim(frames);
+            if frames.is_empty() {
+                self.busy
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&onion);
+                continue;
+            }
+            let engine = self.clone();
+            let connector = connector.clone();
+            tokio::spawn(async move {
+                let ids: Vec<OutboxId> = frames.iter().map(|f| f.outbox_id).collect();
+                let acked = engine
+                    .send_group(connector.as_ref(), onion.clone(), frames)
+                    .await;
+                engine.release(ids);
+                engine
+                    .busy
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&onion);
+                // Postęp (np. kolejne okno fragmentów pliku) — od razu następna porcja.
+                if acked > 0 {
+                    engine.flush.notify_one();
+                }
+            });
         }
     }
 }
