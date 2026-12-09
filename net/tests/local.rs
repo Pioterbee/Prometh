@@ -229,7 +229,8 @@ async fn nearby_contact_skips_tor_and_falls_back_when_gone() {
         .send_text(ania_id, "już daleko", None, now_ms())
         .unwrap();
     bartek.engine.flush_once(&tor).await;
-    assert_eq!(tor.0.load(Ordering::SeqCst), 1);
+    // Jedna wysyłka = do dwóch prób połączenia.
+    assert_eq!(tor.0.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

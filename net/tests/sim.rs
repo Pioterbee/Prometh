@@ -30,6 +30,10 @@ impl Listener for Recorder {
 struct SimNet {
     nodes: Mutex<HashMap<String, Arc<Engine>>>,
     offline: Mutex<Vec<String>>,
+    /// Adresy, z którymi łączenie trwa w nieskończoność (utknięty obwód Tora).
+    hanging: Mutex<Vec<String>>,
+    /// Ile najbliższych prób łączenia z adresem ma się nie udać.
+    flaky: Mutex<HashMap<String, usize>>,
 }
 
 struct SimConnector(Arc<SimNet>);
@@ -39,6 +43,15 @@ impl Connector for SimConnector {
         Box::pin(async move {
             if self.0.offline.lock().unwrap().iter().any(|o| o == onion) {
                 return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            if self.0.hanging.lock().unwrap().iter().any(|o| o == onion) {
+                std::future::pending::<()>().await;
+            }
+            if let Some(n) = self.0.flaky.lock().unwrap().get_mut(onion) {
+                if *n > 0 {
+                    *n -= 1;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
             }
             let engine = self
                 .0
@@ -91,6 +104,18 @@ impl Node {
     fn core(&self) -> std::sync::MutexGuard<'_, Prometh> {
         self.core.lock().unwrap()
     }
+}
+
+/// Para kontaktów: `inviter` pokazuje kod QR, `joiner` go skanuje.
+/// Zwraca identyfikator zapraszającego u dołączającego.
+async fn pair(_net: &Arc<SimNet>, inviter: &Node, joiner: &Node) -> prometh_core::ContactId {
+    let qr = inviter
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    let id = joiner.core().accept_invite(&qr, now_ms()).unwrap();
+    settle(joiner, inviter).await;
+    id
 }
 
 /// Kilka rund wysyłki po obu stronach (odpowiedzi, potwierdzenia).
@@ -345,4 +370,83 @@ async fn saver_wakeup_pulls_waiting_messages() {
         .map(|m| m.text)
         .collect();
     assert_eq!(texts, ["rozmawialiśmy", "jesteś?"]);
+}
+
+/// Niedostępny odbiorca (łączenie wisi do 90 s) nie wstrzymuje wiadomości
+/// do pozostałych — każdy adres ma własne zadanie wysyłki (US-3.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_peer_does_not_block_others() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+    let celina = Node::new(&net, "Celina");
+    let ania_id = pair(&net, &ania, &bartek).await;
+    let celina_id = pair(&net, &celina, &bartek).await;
+
+    net.hanging.lock().unwrap().push("celina.onion".into());
+    let connector: Arc<dyn Connector> = Arc::new(SimConnector(net.clone()));
+    tokio::spawn(
+        bartek
+            .engine
+            .clone()
+            .run_flush_loop(connector, Duration::from_secs(30)),
+    );
+    bartek
+        .core()
+        .send_text(celina_id, "do Celiny (utknie)", None, now_ms())
+        .unwrap();
+    bartek.engine.request_flush();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let id = bartek
+        .core()
+        .send_text(ania_id, "do Ani", None, now_ms())
+        .unwrap();
+    bartek.engine.request_flush();
+    let bartek_at_ania = ania.core().contacts().unwrap()[0].id;
+    let start = std::time::Instant::now();
+    loop {
+        let delivered = ania
+            .core()
+            .messages(bartek_at_ania)
+            .unwrap()
+            .iter()
+            .any(|m| m.id == id);
+        if delivered {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "wiadomość do Ani czeka na Celinę"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Pierwsza próba połączenia utknęła — druga w tej samej wysyłce się udaje,
+/// bez czekania na odstęp ponawiania.
+#[tokio::test]
+async fn connect_is_retried_once_within_a_send() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let bartek = Node::new(&net, "Bartek");
+    let ania_id = pair(&net, &ania, &bartek).await;
+    net.flaky.lock().unwrap().insert("ania.onion".into(), 1);
+    bartek
+        .core()
+        .send_text(ania_id, "za drugim razem", None, now_ms())
+        .unwrap();
+    assert_eq!(bartek.engine.flush_once(&bartek.connector).await, 1);
+    let bartek_at_ania = ania.core().contacts().unwrap()[0].id;
+    assert_eq!(
+        ania.core().messages(bartek_at_ania).unwrap()[0].text,
+        "za drugim razem"
+    );
+    // Dwie nieudane próby z rzędu — dopiero wtedy odstęp ponawiania.
+    net.flaky.lock().unwrap().insert("ania.onion".into(), 2);
+    bartek
+        .core()
+        .send_text(ania_id, "nie teraz", None, now_ms())
+        .unwrap();
+    assert_eq!(bartek.engine.flush_once(&bartek.connector).await, 0);
+    assert!(bartek.core().due_frames(now_ms()).unwrap().is_empty());
 }
