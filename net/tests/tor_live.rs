@@ -18,6 +18,13 @@ struct Log {
 }
 
 impl Listener for Log {
+    fn on_send_failure(&self, onion: &str, error: &str) {
+        eprintln!(
+            "[{}] nie wysłano do {}…: {error}",
+            self.name,
+            &onion[..8.min(onion.len())]
+        );
+    }
     fn on_event(&self, e: Event) {
         eprintln!("[{}] zdarzenie: {e:?}", self.name);
     }

@@ -80,6 +80,8 @@ pub trait Listener: Send + Sync + 'static {
     fn on_status(&self, status: NetStatus);
     /// Zmieniła się lista kontaktów połączonych bezpośrednio.
     fn on_nearby(&self, _peers: Vec<NearbyPeer>) {}
+    /// Nie udało się wysłać ramek pod adres (diagnostyka; domyślnie nic).
+    fn on_send_failure(&self, _onion: &str, _error: &str) {}
 }
 
 /// Czas bieżący w ms od epoki.
@@ -297,7 +299,14 @@ impl Engine {
     ) -> usize {
         let mut stream = match timeout(self.connect_timeout, connector.connect(&onion)).await {
             Ok(Ok(s)) => s,
-            _ => {
+            Ok(Err(e)) => {
+                self.listener.on_send_failure(&onion, &e.to_string());
+                self.fail(&frames);
+                return 0;
+            }
+            Err(_) => {
+                self.listener
+                    .on_send_failure(&onion, "przekroczono czas łączenia");
                 self.fail(&frames);
                 return 0;
             }
@@ -326,8 +335,13 @@ impl Engine {
             }
             acked
         };
-        let (_, acked) = tokio::join!(write_all, read_acks);
+        let (written, acked) = tokio::join!(write_all, read_acks);
         if acked < frames.len() {
+            let why = match written {
+                Err(e) => format!("zapis: {e}"),
+                Ok(()) => format!("potwierdzono {acked} z {}", frames.len()),
+            };
+            self.listener.on_send_failure(&onion, &why);
             self.fail(&frames[acked..]);
         }
         let _ = writer.shutdown().await;
