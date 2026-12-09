@@ -78,7 +78,7 @@ jobs:
             adb shell am instrument -w -r io.github.pioterbee.prometh.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.txt
             grep -q "^OK (" instrument.txt
             adb shell am force-stop io.github.pioterbee.prometh
-            adb logcat -c
+            adb logcat -c || true   # Android 8 nie pozwala czyścić logu
             adb shell am start -W -n io.github.pioterbee.prometh/.MainActivity
             sleep 60
             adb shell pidof io.github.pioterbee.prometh > /dev/null || { echo "APLIKACJA NIE ŻYJE PO 60 s"; adb logcat -d | tail -150; exit 1; }
