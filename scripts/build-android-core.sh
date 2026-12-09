@@ -33,4 +33,15 @@ cargo run -p prometh-ffi --bin uniffi-bindgen -- generate \
   --library "$HOST_LIB" --language kotlin \
   --out-dir android/app/src/generated/kotlin --no-format
 
+# UniFFI wywołuje Reference.reachabilityFence, której nie ma przed Androidem 9
+# (API 28) — na Androidzie 8 aplikacja padała przy pierwszym przekazaniu obiektu
+# do rdzenia. Zamieniamy ją na odpowiednik działający od API 26.
+BINDINGS=$(find android/app/src/generated/kotlin -name '*.kt')
+sed -i.bak 's/java\.lang\.ref\.Reference\.reachabilityFence(/io.github.pioterbee.prometh.ReachabilityCompat.fence(/g' $BINDINGS
+rm -f $(find android/app/src/generated/kotlin -name '*.bak')
+if grep -q 'java.lang.ref.Reference.reachabilityFence' $BINDINGS; then
+  echo "Nie udało się zastąpić reachabilityFence" >&2
+  exit 1
+fi
+
 echo "==> Gotowe"
