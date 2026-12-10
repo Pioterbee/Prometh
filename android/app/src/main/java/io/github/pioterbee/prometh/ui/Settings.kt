@@ -181,6 +181,12 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                 Column(Modifier.padding(16.dp)) { AppLockSettings() }
             }
 
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MailboxSettings()
+                }
+            }
+
             OutlinedButton(onClick = { nav.push(Screen.Backup) }, modifier = Modifier.fillMaxWidth()) {
                 Text(tr(R.string.backup))
             }
@@ -202,7 +208,7 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
 
 /** Usunięcie tożsamości i wszystkich danych z telefonu (US-7.4). */
 @Composable
-private fun WipeSection() {
+fun WipeSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var step by remember { mutableStateOf(0) } // 0 = nic, 1 = ostrzeżenie, 2 = wpisz USUŃ

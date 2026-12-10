@@ -135,6 +135,8 @@ pub enum Route {
     Bluetooth,
     /// Bezpośrednio przez wspólną sieć Wi-Fi (także hotspot bez internetu).
     Wifi,
+    /// Przez skrzynkę offline odbiorcy (US-9.1–9.3).
+    Mailbox,
 }
 
 impl Route {
@@ -143,6 +145,7 @@ impl Route {
             Route::Tor => 0,
             Route::Bluetooth => 1,
             Route::Wifi => 2,
+            Route::Mailbox => 3,
         }
     }
 
@@ -151,6 +154,7 @@ impl Route {
             0 => Some(Route::Tor),
             1 => Some(Route::Bluetooth),
             2 => Some(Route::Wifi),
+            3 => Some(Route::Mailbox),
             _ => None,
         }
     }
@@ -318,6 +322,9 @@ pub struct OutgoingFrame {
     /// Adres `.onion` odbiorcy.
     pub onion: String,
     pub bytes: Vec<u8>,
+    /// Skrzynka odbiorcy, gdy wysyłka wprost już raz się nie udała —
+    /// transport zostawi tam ramkę, jeśli odbiorca znów nie odpowie (US-9.2).
+    pub mailbox: Option<String>,
 }
 
 /// Dane własnego profilu.

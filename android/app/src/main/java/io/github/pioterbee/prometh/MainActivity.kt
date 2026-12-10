@@ -53,6 +53,8 @@ class MainActivity : FragmentActivity() {
         // Przy otwartej aplikacji połączenie jest stałe w każdym trybie (US-4.4).
         if (PromethApp.instance.core != null) PowerMode.apply(this)
         PromethApp.instance.flush()
+        // Po otwarciu aplikacji — od razu zaległe wiadomości ze skrzynki (US-9.3).
+        PromethApp.instance.network?.fetchMailbox()
         main.removeCallbacks(stopNearby)
         LocalTransport.start(this)
     }

@@ -117,6 +117,7 @@ pub enum Route {
     Tor,
     Bluetooth,
     Wifi,
+    Mailbox,
 }
 
 impl From<core::Route> for Route {
@@ -125,6 +126,7 @@ impl From<core::Route> for Route {
             core::Route::Tor => Route::Tor,
             core::Route::Bluetooth => Route::Bluetooth,
             core::Route::Wifi => Route::Wifi,
+            core::Route::Mailbox => Route::Mailbox,
         }
     }
 }
@@ -135,6 +137,7 @@ impl From<Route> for core::Route {
             Route::Tor => core::Route::Tor,
             Route::Bluetooth => core::Route::Bluetooth,
             Route::Wifi => core::Route::Wifi,
+            Route::Mailbox => core::Route::Mailbox,
         }
     }
 }
@@ -1115,6 +1118,51 @@ impl PromethCore {
             .collect())
     }
 
+    // --- Skrzynka offline (US-9.1–9.3) ---
+
+    /// Tryb „Skrzynka” (wybierany przy pierwszym uruchomieniu na drugim urządzeniu).
+    pub fn set_mailbox_mode(&self, on: bool) -> Result<()> {
+        Ok(self.lock().set_mailbox_mode(on)?)
+    }
+
+    pub fn is_mailbox(&self) -> Result<bool> {
+        Ok(self.lock().is_mailbox()?)
+    }
+
+    /// Jednorazowy kod parowania do pokazania jako kod QR (ważny 10 min).
+    pub fn mailbox_pairing_code(&self, now: i64) -> Result<String> {
+        Ok(self.lock().mailbox_pairing_code(now)?)
+    }
+
+    /// Klucz właściciela (hex), jeśli skrzynka jest sparowana.
+    pub fn mailbox_owner(&self) -> Result<Option<String>> {
+        Ok(self.lock().mailbox_owner()?)
+    }
+
+    pub fn mailbox_stats(&self) -> Result<MailboxStats> {
+        let s = self.lock().mailbox_stats()?;
+        Ok(MailboxStats {
+            frames: s.frames,
+            bytes: s.bytes,
+            oldest_at: s.oldest_at,
+        })
+    }
+
+    /// Adres mojej skrzynki, jeśli telefon jest z nią sparowany.
+    pub fn my_mailbox(&self) -> Result<Option<String>> {
+        Ok(self.lock().my_mailbox()?)
+    }
+
+    /// Odłącza skrzynkę; kontakty dostaną informację o usunięciu adresu.
+    pub fn remove_my_mailbox(&self) -> Result<()> {
+        Ok(self.lock().set_my_mailbox(None)?)
+    }
+
+    /// Adres skrzynki kontaktu (jeśli ją ma).
+    pub fn contact_mailbox(&self, contact_id: i64) -> Result<Option<String>> {
+        Ok(self.lock().contact_mailbox(contact_id)?)
+    }
+
     pub fn frame_sent(&self, outbox_id: i64, now: i64) -> Result<()> {
         Ok(self.lock().frame_sent(outbox_id, now)?)
     }
@@ -1168,6 +1216,17 @@ pub struct NetworkStatus {
     /// Czy własny adres `.onion` odpowiadał przy ostatnim sprawdzeniu.
     pub reachable: Option<bool>,
     pub checked_at: Option<i64>,
+    /// Ostatnie pobranie ze skrzynki: kiedy i czy się udało.
+    pub mailbox_checked_at: Option<i64>,
+    pub mailbox_ok: Option<bool>,
+}
+
+/// Stan skrzynki offline (na jej ekranie).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MailboxStats {
+    pub frames: u32,
+    pub bytes: u64,
+    pub oldest_at: Option<i64>,
 }
 
 impl From<net::NetStatus> for NetworkStatus {
@@ -1179,6 +1238,8 @@ impl From<net::NetStatus> for NetworkStatus {
             detail: s.detail,
             reachable: s.reachable,
             checked_at: s.checked_at,
+            mailbox_checked_at: s.mailbox_checked_at,
+            mailbox_ok: s.mailbox_ok,
         }
     }
 }
@@ -1191,6 +1252,8 @@ pub trait NetListener: Send + Sync {
     fn on_status(&self, status: NetworkStatus);
     /// Zmieniła się lista kontaktów połączonych bezpośrednio (Bluetooth, Wi-Fi).
     fn on_nearby(&self, peers: Vec<NearbyPeer>);
+    /// Zmieniła się zawartość skrzynki albo zakończyło się pobieranie z mojej.
+    fn on_mailbox(&self);
 }
 
 /// Kontakt połączony bezpośrednio.
@@ -1293,6 +1356,9 @@ impl net::Listener for ListenerAdapter {
         self.0
             .on_nearby(peers.into_iter().map(Into::into).collect());
     }
+    fn on_mailbox(&self) {
+        self.0.on_mailbox();
+    }
 }
 
 /// Transport przez sieć Tor: własna usługa `.onion`, wysyłka kolejki, odbiór.
@@ -1344,6 +1410,19 @@ impl Network {
     /// Widoczność dla osób w pobliżu: wizytówka (z `nearby_card`) albo None.
     pub fn set_visible_card(&self, card: Option<String>) {
         self.inner.set_visible_card(card);
+    }
+
+    /// Paruje telefon ze skrzynką kodem z jej ekranu (US-9.2). Blokuje do
+    /// zakończenia (łączenie przez Tor) — wywoływać poza wątkiem interfejsu.
+    pub fn pair_mailbox(&self, code: String) -> Result<()> {
+        self.inner
+            .pair_mailbox(&code)
+            .map_err(|reason| CoreError::InvalidInput { reason })
+    }
+
+    /// Pobierz wiadomości ze skrzynki teraz (US-9.3).
+    pub fn fetch_mailbox(&self) {
+        self.inner.fetch_mailbox();
     }
 
     /// Uruchamia łącze lokalne na gnieździe aplikacji (Bluetooth albo TCP w sieci Wi-Fi).
@@ -1471,6 +1550,7 @@ mod tests {
         fn on_event(&self, _: Event) {}
         fn on_status(&self, _: NetworkStatus) {}
         fn on_nearby(&self, _: Vec<NearbyPeer>) {}
+        fn on_mailbox(&self) {}
     }
 
     /// Gniazdo w pamięci, jak w aplikacji: zapis po jednej stronie trafia

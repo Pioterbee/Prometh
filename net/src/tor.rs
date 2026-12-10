@@ -28,6 +28,8 @@ const SERVICE_NICKNAME: &str = "prometh";
 const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 /// Najdłuższe łączenie z własnym adresem przy sprawdzaniu osiągalności.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Jak często telefon pobiera wiadomości ze swojej skrzynki (US-9.3).
+pub const MAILBOX_FETCH_EVERY: Duration = Duration::from_secs(15 * 60);
 
 type Client = TorClient<tor_rtcompat::PreferredRuntime>;
 
@@ -53,12 +55,17 @@ pub struct TorNetwork {
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     engine: Arc<Engine>,
     status: Arc<Mutex<NetStatus>>,
+    shared: Arc<Shared>,
 }
 
 struct Shared {
     engine: Arc<Engine>,
     listener: Arc<dyn Listener>,
     status: Arc<Mutex<NetStatus>>,
+    /// Połączenia przez Tor — dostępne po połączeniu z siecią.
+    connector: Mutex<Option<Arc<dyn Connector>>>,
+    /// Budzi pętlę pobierania ze skrzynki.
+    fetch_now: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -96,12 +103,15 @@ impl TorNetwork {
             engine: engine.clone(),
             listener,
             status: status.clone(),
+            connector: Mutex::new(None),
+            fetch_now: tokio::sync::Notify::new(),
         });
-        runtime.spawn(run(shared, state_dir, cache_dir));
+        runtime.spawn(run(shared.clone(), state_dir, cache_dir));
         Ok(Arc::new(TorNetwork {
             runtime: Mutex::new(Some(runtime)),
             engine,
             status,
+            shared,
         }))
     }
 
@@ -158,6 +168,34 @@ impl TorNetwork {
     /// Widoczność dla osób w pobliżu (US-2.5): wizytówka albo None.
     pub fn set_visible_card(&self, card: Option<String>) {
         self.engine.set_visible_card(card);
+    }
+
+    /// Paruje telefon ze skrzynką offline (kod QR z jej ekranu, US-9.2).
+    /// Blokuje do zakończenia — wywoływać poza wątkiem interfejsu.
+    pub fn pair_mailbox(&self, code: &str) -> Result<(), String> {
+        let handle = self
+            .runtime_handle()
+            .ok_or_else(|| "sieć zatrzymana".to_string())?;
+        let connector = self
+            .shared
+            .connector
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| "sieć Tor jeszcze się łączy — spróbuj za chwilę".to_string())?;
+        let engine = self.engine.clone();
+        let code = code.to_string();
+        let result =
+            handle.block_on(async move { engine.pair_mailbox(connector.as_ref(), &code).await });
+        if result.is_ok() {
+            self.shared.fetch_now.notify_one();
+        }
+        result
+    }
+
+    /// Pobierz wiadomości ze skrzynki teraz (np. po otwarciu aplikacji).
+    pub fn fetch_mailbox(&self) {
+        self.shared.fetch_now.notify_one();
     }
 
     pub fn stop(&self) {
@@ -244,6 +282,8 @@ async fn start_once(
     let connector: Arc<dyn Connector> = Arc::new(TorConnector {
         client: client.clone(),
     });
+    *shared.connector.lock().unwrap_or_else(|p| p.into_inner()) = Some(connector.clone());
+    tokio::spawn(mailbox_loop(shared.clone(), connector.clone()));
     tokio::spawn(
         shared
             .engine
@@ -407,5 +447,32 @@ async fn supervise(
                 reachability::FIRST_CHECK
             }
         };
+    }
+}
+
+/// Pobiera wiadomości z mojej skrzynki przy starcie, co 15 minut i na żądanie.
+async fn mailbox_loop(shared: Arc<Shared>, connector: Arc<dyn Connector>) {
+    loop {
+        let has_mailbox = shared.engine.core().my_mailbox().ok().flatten().is_some();
+        if has_mailbox {
+            let ok = match shared.engine.fetch_mailbox(connector.as_ref()).await {
+                Ok(_) => true,
+                Err(e) => {
+                    shared
+                        .listener
+                        .on_send_failure("skrzynka", &format!("pobieranie: {e}"));
+                    false
+                }
+            };
+            let now = crate::engine::now_ms();
+            shared.update(|s| {
+                s.mailbox_checked_at = Some(now);
+                s.mailbox_ok = Some(ok);
+            });
+        }
+        tokio::select! {
+            _ = shared.fetch_now.notified() => {}
+            _ = tokio::time::sleep(MAILBOX_FETCH_EVERY) => {}
+        }
     }
 }

@@ -951,7 +951,9 @@ impl Prometh {
     pub fn due_frames(&mut self, now: i64) -> Result<Vec<OutgoingFrame>> {
         self.prepare_due(now)?;
         let mut stmt = self.conn.prepare(
-            "SELECT o.id, o.contact_id, c.onion, o.frame FROM outbox o
+            "SELECT o.id, o.contact_id, c.onion, o.frame,
+                    CASE WHEN o.attempts >= 1 THEN c.mailbox END
+             FROM outbox o
              JOIN contacts c ON c.id = o.contact_id
              WHERE o.held = 0 AND o.next_attempt_at <= ?1
              ORDER BY o.id",
@@ -962,6 +964,7 @@ impl Prometh {
                 contact_id: r.get(1)?,
                 onion: r.get(2)?,
                 bytes: r.get(3)?,
+                mailbox: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -974,6 +977,7 @@ impl Prometh {
         self.purge_expired(now)?;
         self.retry_stale_renewals(now)?;
         self.share_nearby_keys(now)?;
+        self.share_mailbox(now)?;
         self.materialize_file_chunks(now)
     }
 
@@ -1560,6 +1564,10 @@ impl Prometh {
                 event
             }
             Body::Awake => Event::ContactAwake { contact_id },
+            Body::Mailbox { onion } => {
+                crate::mailbox::receive_mailbox(&tx, contact_id, &onion)?;
+                Event::Duplicate
+            }
             Body::NearbyKey { key } => {
                 tx.execute(
                     "UPDATE contacts SET nearby_key = ?1 WHERE id = ?2",

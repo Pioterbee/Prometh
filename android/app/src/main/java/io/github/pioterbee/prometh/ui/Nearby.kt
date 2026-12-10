@@ -62,6 +62,7 @@ fun routeName(r: Route?): String = when (r) {
     Route.TOR -> tr(R.string.route_tor)
     Route.BLUETOOTH -> "Bluetooth"
     Route.WIFI -> tr(R.string.route_wifi)
+    Route.MAILBOX -> tr(R.string.route_mailbox)
     null -> tr(R.string.route_unknown)
 }
 

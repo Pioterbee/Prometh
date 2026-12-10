@@ -168,6 +168,7 @@ impl Prometh {
                 contact_id: r.get(1)?,
                 onion: r.get(2)?,
                 bytes: r.get(3)?,
+                mailbox: None,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
