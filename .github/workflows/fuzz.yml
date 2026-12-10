@@ -1,0 +1,56 @@
+name: Fuzzing
+
+# TS-3: parsery danych od obcych (ramki, koperty, zaproszenia, połączenia
+# przez Tor i łącze lokalne) nie mogą się wywracać na spreparowanych danych.
+#
+# - Każdy PR i push na main: krótki przebieg (po 60 s na cel).
+# - Przed wydaniem: uruchom ręcznie z zakładki Actions („Run workflow”).
+#   Domyślnie 4 h na każdy z 6 celów = 24 h fuzzingu (wymóg TS-3).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Godziny na każdy cel (6 celów; GitHub pozwala na najwyżej 5,5 h)"
+        default: "4"
+        required: true
+
+jobs:
+  fuzz:
+    name: Fuzzing — ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [frame, envelope, invite, receive_frame, wire, local_link]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Instalacja cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Czas przebiegu
+        id: time
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "seconds=$(( ${{ inputs.hours }} * 3600 ))" >> "$GITHUB_OUTPUT"
+          else
+            echo "seconds=60" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fuzzing
+        working-directory: fuzz
+        run: |
+          mkdir -p corpus/${{ matrix.target }}
+          cargo fuzz run ${{ matrix.target }} corpus/${{ matrix.target }} seeds/${{ matrix.target }} -- \
+            -max_total_time=${{ steps.time.outputs.seconds }} -rss_limit_mb=2048 -timeout=30
+      - name: Dane wywołujące błąd
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: awaria-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}

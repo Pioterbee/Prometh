@@ -1,5 +1,7 @@
 [workspace]
 members = ["core", "net", "ffi"]
+# Fuzzing (TS-3) ma własny Cargo.toml i wymaga nightly — poza przestrzenią roboczą.
+exclude = ["fuzz"]
 resolver = "2"
 
 # Argon2 w buildach testowych bez optymalizacji jest bardzo wolny.
