@@ -12,6 +12,10 @@ android {
         applicationId = "io.github.pioterbee.prometh"
         minSdk = 26
         targetSdk = 35
+        // Kod wersji z historii gita (scripts/build-apk.sh) — ten sam commit daje
+        // ten sam kod (powtarzalna kompilacja, TS-9), kolejne commity — wyższy.
+        versionCode = (System.getenv("PROMETH_VERSION_CODE") ?: "1").toInt()
+        versionName = "1.0.1"
         // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.0.2"
@@ -46,6 +50,10 @@ android {
         jniLibs {
             // Biblioteki natywne skompresowane w APK (mniejszy plik do pobrania).
             useLegacyPackaging = true
+            // Biblioteka jest już przycięta przy kompilacji Rusta. Gradle nie
+            // przycina jej drugi raz narzędziem z „jakiegoś” NDK — to byłoby
+            // źródłem różnic między komputerami (TS-9).
+            keepDebugSymbols += "**/*.so"
         }
     }
 

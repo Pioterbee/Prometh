@@ -1,0 +1,111 @@
+name: Powtarzalna kompilacja
+
+# TS-9: APK zbudowany ze źródeł jest identyczny bajt w bajt z opublikowanym.
+#
+# - Przy każdym PR i pushu na main: dwie niezależne kompilacje (inne maszyny,
+#   inne katalogi) muszą dać identyczne pliki.
+# - Ręcznie (Actions → „Powtarzalna kompilacja” → „Run workflow”), także na
+#   własnym forku: dodatkowo porównanie z plikami z wersji testowej.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Kompilacja ${{ matrix.copy }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { copy: A, dir: prometh }
+          - { copy: B, dir: inny/katalog/zrodla }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: ${{ matrix.dir }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17.0.21"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Instalacja cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+      - name: Kompilacja APK
+        working-directory: ${{ matrix.dir }}
+        run: ./scripts/build-apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.copy }}
+          path: ${{ matrix.dir }}/android/app/build/outputs/apk/debug/*.apk
+
+  compare:
+    name: Porównanie
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-A
+          path: A
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-B
+          path: B
+      - name: Obie kompilacje identyczne
+        run: |
+          (cd A && sha256sum *.apk | sort -k2) > a.txt
+          (cd B && sha256sum *.apk | sort -k2) > b.txt
+          cat a.txt
+          if diff a.txt b.txt; then
+            echo "IDENTYCZNE: powtarzalna kompilacja potwierdzona"
+            exit 0
+          fi
+          echo "RÓŻNICE — pliki w APK, które się różnią:"
+          for f in A/*.apk; do
+            n=$(basename "$f")
+            mkdir -p "x/A/$n" "x/B/$n"
+            unzip -q -o "A/$n" -d "x/A/$n"
+            unzip -q -o "B/$n" -d "x/B/$n"
+            diff -rq "x/A/$n" "x/B/$n" || true
+          done
+          # Diagnoza biblioteki natywnej: które sekcje ELF i jakie napisy się różnią.
+          so=lib/arm64-v8a/libprometh_ffi.so
+          a="x/A/app-arm64-v8a-debug.apk/$so"; b="x/B/app-arm64-v8a-debug.apk/$so"
+          if ! cmp -s "$a" "$b"; then
+            ls -l "$a" "$b"
+            echo "--- sekcje, które się różnią:"
+            for sec in $(readelf -SW "$a" | sed -n 's/^ *\[ *[0-9]*\] \([^ ]*\) .*/\1/p'); do
+              ha=$(objcopy -O binary --only-section="$sec" "$a" /dev/stdout 2>/dev/null | sha256sum | cut -c1-12)
+              hb=$(objcopy -O binary --only-section="$sec" "$b" /dev/stdout 2>/dev/null | sha256sum | cut -c1-12)
+              [ "$ha" = "$hb" ] || echo "  $sec"
+            done
+            echo "--- napisy tylko w A / tylko w B (do 60):"
+            diff <(strings -n 8 "$a" | sort -u) <(strings -n 8 "$b" | sort -u) | head -60 || true
+          fi
+          exit 1
+      - name: Porównanie z wersją testową
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download wersja-testowa --repo Pioterbee/Prometh --pattern SHA256SUMS --dir release
+          declare -A NAMES=(
+            [prometh-testowa.apk]=app-arm64-v8a-debug.apk
+            [prometh-testowa-armv7.apk]=app-armeabi-v7a-debug.apk
+            [prometh-testowa-x86_64.apk]=app-x86_64-debug.apk
+          )
+          ok=1
+          while read -r sum name; do
+            mine=$(sha256sum "A/${NAMES[$name]}" | cut -d' ' -f1)
+            if [ "$mine" = "$sum" ]; then echo "ZGODNE: $name"; else echo "RÓŻNE: $name ($mine ≠ $sum)"; ok=0; fi
+          done < release/SHA256SUMS
+          [ "$ok" = 1 ] || { echo "Uwaga: wersja testowa mogła powstać z innego commita niż ten przebieg."; exit 1; }

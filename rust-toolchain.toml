@@ -1,0 +1,7 @@
+# Przypięta wersja Rusta — warunek powtarzalnej kompilacji (TS-9).
+# Zmiana wersji = świadoma decyzja w PR (inna wersja to inne bajty w APK).
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
+profile = "minimal"

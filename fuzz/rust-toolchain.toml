@@ -1,0 +1,4 @@
+# Fuzzing wymaga nightly (sanitizery, instrumentacja pokrycia).
+[toolchain]
+channel = "nightly"
+profile = "minimal"

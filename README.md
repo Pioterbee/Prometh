@@ -29,15 +29,28 @@ Pobierz go na telefonie z Androidem 8.0 lub nowszym i otwórz — system poprosi
 
 ## Budowanie lokalnie
 
-Wymagania: Rust, [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk), Android SDK z NDK, JDK 17.
+Wymagania: Android SDK, JDK 17, Rust (wersję wybierze `rust-toolchain.toml`),
+[`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk) 4.1.2. Właściwy NDK skrypt doinstaluje sam.
 
 ```sh
-export ANDROID_NDK_HOME=/ścieżka/do/ndk
-./scripts/build-android-core.sh      # rdzeń na Androida + powiązania Kotlin
-cd android && ./gradlew assembleDebug
+export ANDROID_HOME=/ścieżka/do/android-sdk
+./scripts/build-apk.sh               # rdzeń, powiązania Kotlin i APK + SHA256SUMS
 ```
 
 Testy rdzenia: `cargo test`. Testy na urządzeniu lub emulatorze: `./gradlew connectedDebugAndroidTest`.
+
+## Powtarzalna kompilacja
+
+APK zbudowany z tych samych źródeł jest **identyczny bajt w bajt** — niezależnie od komputera
+i katalogu. Dzięki temu każdy może sprawdzić, że plik z zakładki Releases powstał z kodu w repozytorium:
+
+1. Zrób fork repozytorium i w zakładce **Actions** uruchom **„Powtarzalna kompilacja”**.
+2. Workflow zbuduje APK dwa razy (na różnych maszynach i w różnych katalogach), porówna je
+   ze sobą i z sumami `SHA256SUMS` opublikowanymi w wersji testowej.
+
+Albo lokalnie: `./scripts/build-apk.sh` i porównaj `android/app/build/outputs/apk/debug/SHA256SUMS`
+z plikiem `SHA256SUMS` z wydania (`app-arm64-v8a-debug.apk` = `prometh-testowa.apk`).
+Przypięte są: Rust, Android NDK, JDK, Gradle i wszystkie biblioteki (`Cargo.lock`, Gradle).
 
 ## Licencja
 
