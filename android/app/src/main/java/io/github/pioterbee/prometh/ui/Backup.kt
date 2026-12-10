@@ -86,7 +86,7 @@ fun BackupScreen(nav: Navigator) {
                 AppState.changed()
                 tr(R.string.backup_saved)
             } else {
-                tr(R.string.save_file_failed, r.exceptionOrNull()?.message)
+                tr(R.string.save_file_failed, r.exceptionOrNull()?.message ?: "")
             }
         }
     }
