@@ -1,0 +1,61 @@
+[package]
+name = "prometh-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+prometh-core = { path = "../core" }
+prometh-net = { path = "../net" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "io-util", "macros"] }
+
+# Każdy cel to osobny program.
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite"
+path = "fuzz_targets/invite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "receive_frame"
+path = "fuzz_targets/receive_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_link"
+path = "fuzz_targets/local_link.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

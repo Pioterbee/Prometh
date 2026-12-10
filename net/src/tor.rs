@@ -18,6 +18,7 @@ use tor_proto::stream::IncomingStreamRequest;
 use crate::engine::{
     BoxStream, ConnectFuture, Connector, Engine, Listener, NetPhase, NetStatus, SharedCore,
 };
+use crate::reachability::{self, Monitor, Verdict};
 
 /// Wirtualny port usługi Prometh w adresie `.onion`.
 pub const SERVICE_PORT: u16 = 4242;
@@ -25,6 +26,8 @@ pub const SERVICE_PORT: u16 = 4242;
 const SERVICE_NICKNAME: &str = "prometh";
 /// Jak często przeglądać kolejkę, gdy nic się nie dzieje (US-4.1).
 const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
+/// Najdłuższe łączenie z własnym adresem przy sprawdzaniu osiągalności.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
 
 type Client = TorClient<tor_rtcompat::PreferredRuntime>;
 
@@ -237,7 +240,44 @@ async fn start_once(
         .await
         .map_err(|e| format!("nie udało się połączyć z siecią Tor: {e}"))?;
 
-    // Własna usługa .onion — adres wynika z klucza zapisanego w state_dir.
+    // Wysyłka kolejki — niezależnie od stanu własnej usługi.
+    let connector: Arc<dyn Connector> = Arc::new(TorConnector {
+        client: client.clone(),
+    });
+    tokio::spawn(
+        shared
+            .engine
+            .clone()
+            .run_flush_loop(connector.clone(), FLUSH_INTERVAL),
+    );
+
+    // Własna usługa .onion pod nadzorem osiągalności.
+    let first = launch_service(shared, &client).await?;
+    tokio::spawn(supervise(shared.clone(), client, connector, first));
+    Ok(())
+}
+
+/// Uruchomiona usługa: adres i zadania, które ją obsługują (porzucenie ich
+/// zamyka usługę).
+struct ServiceHandle {
+    onion: String,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for ServiceHandle {
+    fn drop(&mut self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+}
+
+/// Publikuje usługę `.onion` (adres wynika z klucza zapisanego w state_dir,
+/// więc każda ponowna publikacja daje ten sam adres).
+async fn launch_service(
+    shared: &Arc<Shared>,
+    client: &Arc<Client>,
+) -> Result<ServiceHandle, String> {
     shared.update(|s| {
         s.phase = NetPhase::Publishing;
         s.bootstrap_percent = 100;
@@ -263,7 +303,7 @@ async fn start_once(
     // Stan usługi → status aplikacji.
     let watcher = shared.clone();
     let svc = service.clone();
-    tokio::spawn(async move {
+    let status_task = tokio::spawn(async move {
         let mut events = svc.status_events();
         // Po pierwszym udanym opublikowaniu Arti okresowo odświeża punkty
         // wprowadzające i deskryptor (stan „Bootstrapping”) — usługa jest wtedy
@@ -294,7 +334,7 @@ async fn start_once(
 
     // Połączenia przychodzące.
     let engine = shared.engine.clone();
-    tokio::spawn(async move {
+    let accept_task = tokio::spawn(async move {
         let _keep_service = service;
         let mut requests = Box::pin(handle_rend_requests(rend_requests));
         while let Some(req) = requests.next().await {
@@ -315,13 +355,57 @@ async fn start_once(
         }
     });
 
-    // Wysyłka kolejki.
-    let connector: Arc<dyn Connector> = Arc::new(TorConnector { client });
-    tokio::spawn(
-        shared
-            .engine
-            .clone()
-            .run_flush_loop(connector, FLUSH_INTERVAL),
-    );
-    Ok(())
+    Ok(ServiceHandle {
+        onion,
+        tasks: vec![status_task, accept_task],
+    })
+}
+
+/// Co jakiś czas łączy się z własnym adresem przez Tor; gdy adres jest
+/// nieosiągalny, publikuje usługę od nowa (zob. [`crate::reachability`]).
+async fn supervise(
+    shared: Arc<Shared>,
+    client: Arc<Client>,
+    connector: Arc<dyn Connector>,
+    mut service: ServiceHandle,
+) {
+    let mut monitor = Monitor::default();
+    let mut wait = reachability::FIRST_CHECK;
+    loop {
+        tokio::time::sleep(wait).await;
+        let reachable = matches!(
+            tokio::time::timeout(PROBE_TIMEOUT, connector.connect(&service.onion)).await,
+            Ok(Ok(_))
+        );
+        let now = crate::engine::now_ms();
+        shared.update(|s| {
+            s.reachable = Some(reachable);
+            s.checked_at = Some(now);
+        });
+        wait = match monitor.record(reachable, now) {
+            Verdict::Healthy => reachability::CHECK_EVERY,
+            Verdict::CheckAgain(d) => d,
+            Verdict::Relaunch => {
+                shared.update(|s| {
+                    s.detail = "Adres .onion nieosiągalny — publikowanie od nowa".into();
+                });
+                drop(service);
+                // Chwila na zamknięcie poprzedniej usługi w Arti.
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                loop {
+                    match launch_service(&shared, &client).await {
+                        Ok(s) => break service = s,
+                        Err(e) => {
+                            shared.update(|s| {
+                                s.phase = NetPhase::Offline;
+                                s.detail = e;
+                            });
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                        }
+                    }
+                }
+                reachability::FIRST_CHECK
+            }
+        };
+    }
 }

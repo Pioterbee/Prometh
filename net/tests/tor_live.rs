@@ -15,6 +15,8 @@ struct Log {
     name: &'static str,
     /// Czy usługa choć raz zgłosiła gotowość (stan może potem chwilowo się zmieniać).
     online: AtomicBool,
+    /// Czy samosprawdzenie choć raz połączyło się z własnym adresem.
+    reachable: AtomicBool,
 }
 
 impl Listener for Log {
@@ -32,6 +34,16 @@ impl Listener for Log {
         if s.phase == NetPhase::Online {
             self.online.store(true, Ordering::SeqCst);
         }
+        if s.reachable == Some(true) {
+            self.reachable.store(true, Ordering::SeqCst);
+        }
+        if let Some(r) = s.reachable {
+            eprintln!(
+                "[{}] samosprawdzenie adresu: {}",
+                self.name,
+                if r { "osiągalny" } else { "NIE odpowiada" }
+            );
+        }
         eprintln!(
             "[{}] status: {:?} {}% {}",
             self.name, s.phase, s.bootstrap_percent, s.detail
@@ -46,6 +58,7 @@ fn node(name: &'static str, dir: &TempDir) -> (SharedCore, Arc<TorNetwork>, Arc<
     let log = Arc::new(Log {
         name,
         online: AtomicBool::new(false),
+        reachable: AtomicBool::new(false),
     });
     let net = TorNetwork::start(
         core.clone(),
@@ -211,6 +224,14 @@ fn two_nodes_talk_over_real_tor() {
     }
     // Bartek i Celina nadal nie są dla siebie kontaktami.
     assert_eq!(c.lock().unwrap().contacts().unwrap().len(), 1);
+
+    // Każdy węzeł połączył się sam ze sobą przez Tor (pierwsze sprawdzenie
+    // ok. 90 s po opublikowaniu adresu).
+    wait_until("samosprawdzenie osiągalności", limit, || {
+        [&log_a, &log_b, &log_c]
+            .iter()
+            .all(|l| l.reachable.load(Ordering::SeqCst))
+    });
 
     net_a.stop();
     net_b.stop();

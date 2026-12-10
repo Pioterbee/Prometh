@@ -16,6 +16,9 @@ android {
         // ten sam kod (powtarzalna kompilacja, TS-9), kolejne commity — wyższy.
         versionCode = (System.getenv("PROMETH_VERSION_CODE") ?: "1").toInt()
         versionName = "1.0.1"
+        // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionName = "1.0.2"
 
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
