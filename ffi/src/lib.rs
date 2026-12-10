@@ -269,13 +269,38 @@ pub struct GroupDelivery {
     pub delivered: bool,
 }
 
+/// Język komunikatów systemowych (0 — polski, 1 — angielski).
+static LANGUAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn language() -> core::Lang {
+    match LANGUAGE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => core::Lang::Pl,
+        _ => core::Lang::En,
+    }
+}
+
+/// Ustawia język komunikatów systemowych w rozmowach i opisów rdzenia
+/// (kod BCP 47 języka telefonu, np. `pl-PL`; inny niż polski → angielski).
+#[uniffi::export]
+pub fn set_language(tag: String) {
+    let v = match core::Lang::from_tag(&tag) {
+        core::Lang::Pl => 0,
+        core::Lang::En => 1,
+    };
+    LANGUAGE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl From<core::Message> for Message {
     fn from(m: core::Message) -> Self {
         Message {
             id: hex(&m.id),
             contact_id: m.contact_id,
             outgoing: m.outgoing,
-            text: m.text,
+            text: if m.system {
+                core::render_notice(&m.text, language())
+            } else {
+                m.text
+            },
             sent_at: m.sent_at,
             received_at: m.received_at,
             status: m.status.into(),
@@ -533,10 +558,10 @@ pub fn disappearing_options() -> Vec<u32> {
     core::DISAPPEARING_OPTIONS.to_vec()
 }
 
-/// Opis czasu znikania po polsku („1 godzina”).
+/// Opis czasu znikania w języku ustawionym przez [`set_language`] („1 godzina”).
 #[uniffi::export]
 pub fn describe_disappearing(seconds: u32) -> String {
-    core::describe_disappearing(seconds).to_string()
+    core::describe_disappearing(seconds, language()).to_string()
 }
 
 /// Dozwolone reakcje, w kolejności wyświetlania.

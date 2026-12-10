@@ -17,20 +17,18 @@ use rusqlite::{params, Transaction};
 
 use crate::error::{Error, Result};
 use crate::messenger::{random_bytes, Prometh};
+use crate::notice::Notice;
 use crate::protocol::{Body, Envelope, MessageId};
 use crate::types::*;
 
-/// Czytelny opis czasu znikania.
-pub fn describe(seconds: u32) -> &'static str {
-    match seconds {
-        0 => "wyłączone",
-        300 => "5 minut",
-        3600 => "1 godzina",
-        86_400 => "1 dzień",
-        604_800 => "7 dni",
-        _ => "inny czas",
-    }
-}
+/// Opisy czasów znikania: (sekundy, po polsku, po angielsku).
+pub(crate) const DISAPPEARING_LABELS: [(u32, &str, &str); 5] = [
+    (0, "wyłączone", "off"),
+    (300, "5 minut", "5 minutes"),
+    (3600, "1 godzina", "1 hour"),
+    (86_400, "1 dzień", "1 day"),
+    (604_800, "7 dni", "7 days"),
+];
 
 fn valid(seconds: u32) -> bool {
     seconds == 0 || DISAPPEARING_OPTIONS.contains(&seconds)
@@ -48,16 +46,7 @@ pub(crate) fn apply(
         "UPDATE contacts SET disappear_secs = ?1 WHERE id = ?2",
         params![seconds, contact_id],
     )?;
-    let who = if by_me {
-        "Ustawiono"
-    } else {
-        "Kontakt ustawił"
-    };
-    let text = if seconds == 0 {
-        format!("{who}: wiadomości nie znikają")
-    } else {
-        format!("{who} znikające wiadomości: {}", describe(seconds))
-    };
+    let text = Notice::Disappearing { by_me, seconds }.encode();
     let id: MessageId = random_bytes()?;
     tx.execute(
         "INSERT INTO messages (id, contact_id, outgoing, body, sent_at, received_at, status, kind)
