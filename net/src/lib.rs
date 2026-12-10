@@ -12,6 +12,7 @@
 
 pub mod engine;
 pub mod local;
+pub mod reachability;
 pub mod tor;
 pub mod wire;
 

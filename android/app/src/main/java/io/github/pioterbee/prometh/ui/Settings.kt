@@ -126,6 +126,19 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                     AppState.net?.detail?.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    // Samosprawdzenie osiągalności adresu (co 10 min).
+                    AppState.net?.let { net ->
+                        val checked = net.checkedAt
+                        val r = net.reachable
+                        if (checked != null && r != null) {
+                            Text(
+                                if (r) "Adres osiągalny (sprawdzono ${formatTime(checked)})"
+                                else "Adres nie odpowiadał (${formatTime(checked)}) — w razie potrzeby zostanie opublikowany ponownie",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (r) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                     AppState.netError?.let {
                         Text("Błąd sieci: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }

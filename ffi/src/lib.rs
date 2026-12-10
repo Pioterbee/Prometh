@@ -1140,6 +1140,9 @@ pub struct NetworkStatus {
     pub bootstrap_percent: u8,
     pub onion: Option<String>,
     pub detail: String,
+    /// Czy własny adres `.onion` odpowiadał przy ostatnim sprawdzeniu.
+    pub reachable: Option<bool>,
+    pub checked_at: Option<i64>,
 }
 
 impl From<net::NetStatus> for NetworkStatus {
@@ -1149,6 +1152,8 @@ impl From<net::NetStatus> for NetworkStatus {
             bootstrap_percent: s.bootstrap_percent,
             onion: s.onion,
             detail: s.detail,
+            reachable: s.reachable,
+            checked_at: s.checked_at,
         }
     }
 }

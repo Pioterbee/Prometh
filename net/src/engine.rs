@@ -54,6 +54,10 @@ pub struct NetStatus {
     pub onion: Option<String>,
     /// Krótki opis (np. ostatni błąd) — do logów i ekranu diagnostyki.
     pub detail: String,
+    /// Wynik ostatniego sprawdzenia, czy własny adres `.onion` odpowiada.
+    pub reachable: Option<bool>,
+    /// Kiedy sprawdzono (ms od epoki).
+    pub checked_at: Option<i64>,
 }
 
 impl NetStatus {
@@ -63,6 +67,8 @@ impl NetStatus {
             bootstrap_percent: 0,
             onion: None,
             detail: String::new(),
+            reachable: None,
+            checked_at: None,
         }
     }
 }
