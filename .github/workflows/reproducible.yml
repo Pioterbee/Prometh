@@ -77,6 +77,20 @@ jobs:
             unzip -q -o "B/$n" -d "x/B/$n"
             diff -rq "x/A/$n" "x/B/$n" || true
           done
+          # Diagnoza biblioteki natywnej: które sekcje ELF i jakie napisy się różnią.
+          so=lib/arm64-v8a/libprometh_ffi.so
+          a="x/A/app-arm64-v8a-debug.apk/$so"; b="x/B/app-arm64-v8a-debug.apk/$so"
+          if ! cmp -s "$a" "$b"; then
+            ls -l "$a" "$b"
+            echo "--- sekcje, które się różnią:"
+            for sec in $(readelf -SW "$a" | sed -n 's/^ *\[ *[0-9]*\] \([^ ]*\) .*/\1/p'); do
+              ha=$(objcopy -O binary --only-section="$sec" "$a" /dev/stdout 2>/dev/null | sha256sum | cut -c1-12)
+              hb=$(objcopy -O binary --only-section="$sec" "$b" /dev/stdout 2>/dev/null | sha256sum | cut -c1-12)
+              [ "$ha" = "$hb" ] || echo "  $sec"
+            done
+            echo "--- napisy tylko w A / tylko w B (do 60):"
+            diff <(strings -n 8 "$a" | sort -u) <(strings -n 8 "$b" | sort -u) | head -60 || true
+          fi
           exit 1
       - name: Porównanie z wersją testową
         if: github.event_name == 'workflow_dispatch'
