@@ -1,5 +1,6 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.Attachments
 import io.github.pioterbee.prometh.R
 import io.github.pioterbee.prometh.tr
 import androidx.compose.foundation.background
@@ -154,7 +155,7 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
         ContactState.ACTIVE -> when {
             c.renewingSession -> tr(R.string.renewing)
             else -> last?.let {
-                (if (it.outgoing) tr(R.string.you_prefix) else "") + (it.attachment?.let { a -> "📎 ${a.name}" } ?: it.text)
+                (if (it.outgoing) tr(R.string.you_prefix) else "") + (it.attachment?.let { a -> Attachments.label(a) } ?: it.text)
             } ?: tr(R.string.no_messages)
         }
     }

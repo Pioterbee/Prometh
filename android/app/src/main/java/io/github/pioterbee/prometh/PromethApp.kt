@@ -245,8 +245,8 @@ class PromethApp : Application() {
                 val att = m.attachment
                 val text = when {
                     att == null -> m.text
-                    m.text.isBlank() -> "📎 ${att.name}"
-                    else -> "📎 ${att.name}: ${m.text}"
+                    m.text.isBlank() -> Attachments.label(att)
+                    else -> Attachments.label(att) + ": " + m.text
                 }
                 Notifications.message(this, event.contactId, contact.displayName, text)
             }

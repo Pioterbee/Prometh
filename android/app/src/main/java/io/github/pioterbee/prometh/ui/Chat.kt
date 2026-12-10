@@ -1,5 +1,10 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.Voice
+import androidx.compose.material.icons.filled.Delete
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import io.github.pioterbee.prometh.R
@@ -145,6 +150,67 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
         }
     }
 
+    // Wiadomość głosowa (US-3.6).
+    var recorder by remember { mutableStateOf<Voice.Recorder?>(null) }
+    var recordedMs by remember { mutableStateOf(0L) }
+    var recordingFull by remember { mutableStateOf(false) }
+    LaunchedEffect(recorder) {
+        while (recorder != null) {
+            recordedMs = recorder?.elapsedMs ?: 0L
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            recorder?.cancel()
+            Voice.Player.stop()
+        }
+    }
+    fun startRecording() {
+        Voice.Player.stop()
+        val r = Voice.Recorder(context) { recordingFull = true }
+        runCatching { r.start() }
+            .onSuccess {
+                recordingFull = false
+                recordedMs = 0
+                recorder = r
+                error = null
+            }
+            .onFailure { error = tr(R.string.voice_mic_unavailable) }
+    }
+    fun sendRecording() {
+        val r = recorder ?: return
+        recorder = null
+        val reply = replyTo?.id
+        sending = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rec = r.finish() ?: return@runCatching false
+                    try {
+                        core.sendFile(contactId, rec.file.absolutePath, rec.name, rec.mime, "", reply, now())
+                    } finally {
+                        rec.file.delete() // nagranie jest już w zaszyfrowanej bazie
+                    }
+                    true
+                }
+            }
+            sending = false
+            result.onSuccess { sent ->
+                if (sent) {
+                    replyTo = null
+                    AppState.changed()
+                    io.github.pioterbee.prometh.PromethApp.instance.flush()
+                } else {
+                    error = tr(R.string.voice_too_short)
+                }
+            }.onFailure { error = it.userMessage() }
+        }
+    }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording() else error = tr(R.string.voice_mic_permission)
+    }
+
     // Wybór pliku lub zdjęcia (US-3.4).
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -250,7 +316,25 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                             )
                         }
                         if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Row(
+                        if (recorder != null) Row(
+                            Modifier.fillMaxWidth().padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { recorder?.cancel(); recorder = null }) {
+                                Icon(Icons.Default.Delete, contentDescription = tr(R.string.voice_cancel))
+                            }
+                            Text(
+                                (if (recordingFull) "■ " else "● ") + Voice.formatDuration(recordedMs) +
+                                    " / " + Voice.formatDuration(Voice.MAX_MS.toLong()),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp).semantics {
+                                    contentDescription = tr(R.string.voice_recording, Voice.formatDuration(recordedMs))
+                                },
+                            )
+                            IconButton(onClick = { sendRecording() }) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = tr(R.string.voice_send))
+                            }
+                        } else Row(
                             Modifier.fillMaxWidth().padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -264,7 +348,15 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                                 maxLines = 5,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(
+                            if (draft.isBlank() && contact.state == ContactState.ACTIVE) {
+                                IconButton(enabled = !sending, onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                        PackageManager.PERMISSION_GRANTED
+                                    if (granted) startRecording() else askMic.launch(Manifest.permission.RECORD_AUDIO)
+                                }) {
+                                    Icon(ExtraIcons.Mic, contentDescription = tr(R.string.voice_record))
+                                }
+                            } else IconButton(
                                 enabled = draft.isNotBlank() && !sending,
                                 onClick = {
                                     mutate { core.sendText(contactId, draft, replyTo?.id, now()) }
@@ -322,8 +414,8 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
 private fun snippet(m: Message): String {
     val att = m.attachment
     return when {
-        att != null && m.text.isNotBlank() -> "📎 ${att.name}: ${m.text}"
-        att != null -> "📎 ${att.name}"
+        att != null && m.text.isNotBlank() -> Attachments.label(att) + ": " + m.text
+        att != null -> Attachments.label(att)
         else -> m.text
     }
 }
@@ -434,6 +526,9 @@ private fun Bubble(
                         onClick = {
                             when {
                                 mine && m.status == MessageStatus.FAILED -> mutate { core.retryFailed(m.id, now()) }
+                                canOpen && Voice.isAudio(att!!) -> withFile { f ->
+                                    runCatching { Voice.Player.toggle(m.id, f) }.onFailure { onError(it.userMessage()) }
+                                }
                                 canOpen -> withFile { f ->
                                     if (!Attachments.open(context, f, att!!.mime)) {
                                         onError(tr(R.string.no_app_for_file))
@@ -476,6 +571,10 @@ private fun Bubble(
                                     .clip(RoundedCornerShape(10.dp)),
                             )
                         } ?: Text("🖼 ${att.name}")
+                    } else if (Voice.isAudio(att)) {
+                        VoiceMessage(m, canOpen) { play ->
+                            withFile { f -> runCatching { play(f) }.onFailure { onError(it.userMessage()) } }
+                        }
                     } else {
                         Text("📎 ${att.name}", style = MaterialTheme.typography.titleSmall)
                         Text(

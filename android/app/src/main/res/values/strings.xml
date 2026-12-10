@@ -327,4 +327,14 @@
     <string name="a11y_message_options">Message options</string>
     <string name="a11y_delivered_count">Delivered to %1$d of %2$d</string>
     <string name="a11y_disappears_in">Disappears in %1$s</string>
+    <string name="voice_message">Voice message</string>
+    <string name="voice_record">Record voice message</string>
+    <string name="voice_cancel">Cancel recording</string>
+    <string name="voice_send">Send voice message</string>
+    <string name="voice_recording">Recording, %1$s</string>
+    <string name="voice_play">Play voice message, %1$s</string>
+    <string name="voice_pause">Stop playback, %1$s</string>
+    <string name="voice_too_short">The recording is too short.</string>
+    <string name="voice_mic_unavailable">The microphone is unavailable.</string>
+    <string name="voice_mic_permission">Voice messages need access to the microphone.</string>
 </resources>

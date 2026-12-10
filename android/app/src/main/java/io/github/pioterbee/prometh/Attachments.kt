@@ -160,8 +160,13 @@ object Attachments {
     fun clearCache(context: Context) {
         File(context.cacheDir, "wysylane").deleteRecursively()
         File(context.cacheDir, "pliki").deleteRecursively()
+        Voice.clearCache(context)
         thumbs.evictAll()
     }
+
+    /** Krótki opis załącznika do podglądów i powiadomień. */
+    fun label(att: io.github.pioterbee.prometh.core.Attachment): String =
+        if (Voice.isAudio(att)) "🎤 " + tr(R.string.voice_message) else "📎 ${att.name}"
 
     fun formatSize(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / 1048576.0)
