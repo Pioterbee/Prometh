@@ -55,18 +55,20 @@ class OnDeviceTest {
             assertTrue(a.receiveFrame(f.bytes, t) is Event.ContactAdded)
             b.frameSent(f.outboxId, t)
         }
-        a.dueFrames(t).forEach { f ->
-            assertTrue(b.receiveFrame(f.bytes, t) is Event.ContactAccepted)
-            a.frameSent(f.outboxId, t)
+        // Poza akceptacją może przyjść cichy klucz mesh (Duplicate).
+        val accepted = a.dueFrames(t).map { f ->
+            b.receiveFrame(f.bytes, t).also { a.frameSent(f.outboxId, t) }
         }
+        assertTrue(accepted.any { it is Event.ContactAccepted })
+        assertTrue(accepted.all { it is Event.ContactAccepted || it is Event.Duplicate })
         assertEquals(ContactState.ACTIVE, b.contact(aInB).state)
 
         val id = b.sendText(aInB, "Cześć z telefonu", null, t + 1)
-        b.dueFrames(t + 1).forEach { f ->
-            val ev = a.receiveFrame(f.bytes, t + 1)
-            assertTrue(ev is Event.MessageReceived)
-            b.frameSent(f.outboxId, t + 1)
+        val received = b.dueFrames(t + 1).map { f ->
+            a.receiveFrame(f.bytes, t + 1).also { b.frameSent(f.outboxId, t + 1) }
         }
+        assertTrue(received.any { it is Event.MessageReceived })
+        assertTrue(received.all { it is Event.MessageReceived || it is Event.Duplicate })
         val bInA = a.contacts().single().id
         assertEquals("Cześć z telefonu", a.messages(bInA).single().text)
         a.dueFrames(t + 2).forEach { f -> b.receiveFrame(f.bytes, t + 2); a.frameSent(f.outboxId, t + 2) }
