@@ -31,6 +31,7 @@ mod frame;
 mod groups;
 mod invite;
 mod mailbox;
+mod mesh;
 mod messenger;
 mod nearby;
 mod notice;
@@ -50,6 +51,7 @@ pub use mailbox::{
     parse_mailbox_code, MailboxStats, MAILBOX_CODE_PREFIX, MAILBOX_PAIRING_TTL_MS,
     MAILBOX_QUOTA_BYTES, MAILBOX_RETENTION_MS, PURPOSE_FETCH, PURPOSE_PAIR,
 };
+pub use mesh::{MeshOutcome, MESH_MAX_HOPS, MESH_MAX_PACKET, MESH_TTL_MS};
 pub use messenger::Prometh;
 pub use nearby::token_for as nearby_token_for;
 pub use notice::{duration as describe_disappearing, render as render_notice, Lang, Notice};

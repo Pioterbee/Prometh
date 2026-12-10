@@ -335,3 +335,99 @@ async fn cards_are_exchanged_only_when_both_are_visible() {
     );
     l.abort();
 }
+
+/// Parowanie i wymiana kluczy „przez internet” (bez łączy) — przygotowanie testu.
+fn pair_direct(a: &Node, b: &Node) {
+    let qr = a
+        .core()
+        .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, now_ms())
+        .unwrap();
+    b.core().accept_invite(&qr, now_ms()).unwrap();
+    settle_direct(a, b);
+}
+
+fn settle_direct(a: &Node, b: &Node) {
+    let onion = |n: &Node| n.core().profile().unwrap().onion;
+    for _ in 0..10 {
+        let mut moved = 0;
+        for (from, to) in [(a, b), (b, a)] {
+            let target = onion(to);
+            let frames = from.core().due_frames(now_ms()).unwrap();
+            for f in frames.into_iter().filter(|f| f.onion == target) {
+                to.core().receive_frame(&f.bytes, now_ms()).unwrap();
+                from.core().frame_sent(f.outbox_id, now_ms()).unwrap();
+                moved += 1;
+            }
+        }
+        if moved == 0 {
+            break;
+        }
+    }
+}
+
+/// Mesh (US-5.4): Ania → Bartek (przekazuje) → Celina, tylko łączami lokalnymi.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_hops_through_a_relay_over_local_links() {
+    let ania = Node::new("Ania");
+    let bartek = Node::new("Bartek");
+    let celina = Node::new("Celina");
+    pair_direct(&ania, &celina);
+    pair_direct(&ania, &bartek);
+    pair_direct(&bartek, &celina);
+    bartek.core().set_mesh_relay(true).unwrap();
+    settle_direct(&bartek, &ania);
+    settle_direct(&bartek, &celina);
+
+    let celina_in_a = ania
+        .core()
+        .contacts()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Celina")
+        .unwrap()
+        .id;
+    ania.core()
+        .send_text(celina_in_a, "Spotkajmy się przy bramie", None, now_ms())
+        .unwrap();
+    // Próba przez internet się nie udała (Tora nie ma).
+    let frames = ania.core().due_frames(now_ms()).unwrap();
+    for f in frames {
+        ania.core().frame_failed(f.outbox_id, now_ms()).unwrap();
+    }
+
+    // Ania spotyka Bartka.
+    let l1 = link(&ania, &bartek, Route::Bluetooth, LinkMode::Contact);
+    wait_until("Bartek przewozi pakiet", || {
+        bartek.core().mesh_carrying().unwrap() == 1
+    })
+    .await;
+    l1.abort();
+
+    // Bartek spotyka Celinę.
+    let l2 = link(&bartek, &celina, Route::Wifi, LinkMode::Contact);
+    let ania_in_c = celina
+        .core()
+        .contacts()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Ania")
+        .unwrap()
+        .id;
+    wait_until("wiadomość u Celiny", || {
+        celina
+            .core()
+            .messages(ania_in_c)
+            .unwrap()
+            .iter()
+            .any(|m| m.text == "Spotkajmy się przy bramie" && m.route == Some(Route::Mesh))
+    })
+    .await;
+    assert!(celina
+        .rec
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, Event::MessageReceived { .. })));
+    l2.abort();
+}

@@ -367,4 +367,8 @@
     <string name="mailbox_no_network">Połączenie nie działa — otwórz aplikację i spróbuj za chwilę.</string>
     <string name="mailbox_pair_done">Skrzynka połączona. Kontakty zaczną z niej korzystać.</string>
     <string name="mailbox_scan_prompt">Zeskanuj kod widoczny na skrzynce</string>
+    <string name="route_mesh">przez telefony innych osób (mesh)</string>
+    <string name="mesh_relay">Przekazuj wiadomości innych (mesh)</string>
+    <string name="mesh_relay_info">Zaszyfrowane wiadomości Twoich kontaktów mogą jechać przez Twój telefon do osób poza ich zasięgiem — do 3 przeskoków, przez 24 godziny. Nie możesz ich przeczytać ani zobaczyć, kto je wysłał.</string>
+    <string name="mesh_carrying">Przewozisz %1$d zaszyfrowanych wiadomości innych osób</string>
 </resources>

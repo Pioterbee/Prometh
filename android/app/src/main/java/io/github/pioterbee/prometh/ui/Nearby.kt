@@ -63,6 +63,7 @@ fun routeName(r: Route?): String = when (r) {
     Route.BLUETOOTH -> "Bluetooth"
     Route.WIFI -> tr(R.string.route_wifi)
     Route.MAILBOX -> tr(R.string.route_mailbox)
+    Route.MESH -> tr(R.string.route_mesh)
     null -> tr(R.string.route_unknown)
 }
 
@@ -70,6 +71,7 @@ fun routeName(r: Route?): String = when (r) {
 fun routeBadge(r: Route?): String = when (r) {
     Route.BLUETOOTH -> " · Bluetooth"
     Route.WIFI -> " · Wi-Fi"
+    Route.MESH -> " · mesh"
     else -> ""
 }
 
@@ -175,6 +177,39 @@ fun NearbySettings() {
             ) { Text(tr(R.string.enable_bluetooth)) }
             else -> Unit
         }
+        MeshRelaySetting()
+    }
+}
+
+/** Przekazywanie cudzych wiadomości przez łącza w pobliżu (US-5.4). */
+@Composable
+private fun MeshRelaySetting() {
+    val revision = AppState.revision
+    var relay by remember { mutableStateOf(runCatching { core.meshRelay() }.getOrDefault(false)) }
+    val carrying = remember(revision, relay) { runCatching { core.meshCarrying() }.getOrDefault(0u) }
+    val toggle: (Boolean) -> Unit = { on ->
+        mutate { core.setMeshRelay(on) }.onSuccess { relay = on }
+    }
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = relay, role = Role.Switch, onValueChange = toggle),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(tr(R.string.mesh_relay), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                tr(R.string.mesh_relay_info),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = relay, onCheckedChange = null)
+    }
+    if (relay && carrying > 0u) {
+        Text(
+            tr(R.string.mesh_carrying, carrying.toInt()),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

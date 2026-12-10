@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -313,6 +313,33 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<()> {
              ALTER TABLE contacts ADD COLUMN mailbox TEXT;
              ALTER TABLE contacts ADD COLUMN mailbox_sent TEXT;
              PRAGMA user_version = 7;
+             COMMIT;",
+        )?;
+    }
+    if version < 8 && target >= 8 {
+        // v8: mesh (US-5.4). Klucze mesh kontaktów, pakiety w drodze (własne
+        // i cudze), komu który pakiet już przekazano, odebrane identyfikatory.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE contacts ADD COLUMN mesh_key BLOB;
+             ALTER TABLE contacts ADD COLUMN mesh_relay INTEGER;
+             ALTER TABLE contacts ADD COLUMN mesh_sent TEXT;
+             ALTER TABLE outbox ADD COLUMN meshed INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE mesh_packets (
+                 id BLOB PRIMARY KEY,
+                 packet BLOB NOT NULL,
+                 hops INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 own INTEGER NOT NULL
+             );
+             CREATE TABLE mesh_forwarded (
+                 packet_id BLOB NOT NULL,
+                 contact_id INTEGER NOT NULL,
+                 PRIMARY KEY (packet_id, contact_id)
+             );
+             CREATE TABLE mesh_seen (id BLOB PRIMARY KEY, seen_at INTEGER NOT NULL);
+             PRAGMA user_version = 8;
              COMMIT;",
         )?;
     }

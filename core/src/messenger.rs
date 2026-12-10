@@ -978,6 +978,7 @@ impl Prometh {
         self.retry_stale_renewals(now)?;
         self.share_nearby_keys(now)?;
         self.share_mailbox(now)?;
+        self.share_mesh_key(now)?;
         self.materialize_file_chunks(now)
     }
 
@@ -1566,6 +1567,10 @@ impl Prometh {
             Body::Awake => Event::ContactAwake { contact_id },
             Body::Mailbox { onion } => {
                 crate::mailbox::receive_mailbox(&tx, contact_id, &onion)?;
+                Event::Duplicate
+            }
+            Body::MeshKey { key, relay } => {
+                crate::mesh::receive_mesh_key(&tx, contact_id, &key, relay)?;
                 Event::Duplicate
             }
             Body::NearbyKey { key } => {

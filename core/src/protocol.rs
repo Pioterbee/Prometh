@@ -96,6 +96,8 @@ pub enum Body {
     Awake,
     /// Adres mojej skrzynki offline; pusty — skrzynka odłączona (US-9.2).
     Mailbox { onion: String },
+    /// Mój klucz mesh i czy przekazuję cudze wiadomości (US-5.4).
+    MeshKey { key: [u8; 32], relay: bool },
 }
 
 /// Członek grupy w wiadomości od administratora: klucze i adres pozwalają

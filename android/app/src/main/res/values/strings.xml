@@ -366,4 +366,8 @@
     <string name="mailbox_no_network">The connection is not running — open the app and try again in a moment.</string>
     <string name="mailbox_pair_done">Mailbox connected. Your contacts will start using it.</string>
     <string name="mailbox_scan_prompt">Scan the code shown on your mailbox</string>
+    <string name="route_mesh">through other people’s phones (mesh)</string>
+    <string name="mesh_relay">Pass on others’ messages (mesh)</string>
+    <string name="mesh_relay_info">Your contacts’ encrypted messages can travel through your phone to people out of their range — up to 3 hops, for 24 hours. You can’t read them or see who sent them.</string>
+    <string name="mesh_carrying">Carrying %1$d encrypted messages for others</string>
 </resources>
