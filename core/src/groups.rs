@@ -196,10 +196,13 @@ pub(crate) fn requeue(
         let rows = stmt.query_map(params![contact_id], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    // Nowa sesja Olm: kontakt mógł stracić moje klucze grupowe — dostanie je znów.
+    crate::biggroups::forget_shared_with(tx, contact_id)?;
     for g in admin_of {
         let Some(group_id) = blob16(g) else { continue };
-        let update = build_update(tx, me, &group_id)?;
-        send_to(tx, me, pickle_key, contact_id, session, update, None, now)?;
+        for update in crate::biggroups::update_bodies(tx, me, &group_id)? {
+            send_to(tx, me, pickle_key, contact_id, session, update, None, now)?;
+        }
     }
 
     type Row = (Vec<u8>, Vec<u8>, String, i64, Option<Vec<u8>>);
@@ -441,6 +444,7 @@ pub(crate) fn receive_update(
             "UPDATE groups SET left_at = ?1, version = ?2, i_am_admin = 0 WHERE id = ?3",
             params![now, version as i64, &group_id[..]],
         )?;
+        crate::biggroups::forget_group(tx, &group_id)?;
         system_message(
             tx,
             &group_id,
@@ -522,6 +526,7 @@ pub(crate) fn receive_update(
             )?;
         }
         if !removed.is_empty() {
+            crate::biggroups::rotate(tx, &group_id)?;
             removed.sort();
             system_message(
                 tx,
@@ -618,6 +623,7 @@ pub(crate) fn receive_leave(
     if n == 0 {
         return Ok(Event::Duplicate);
     }
+    crate::biggroups::rotate(tx, &group_id)?;
     let name = display_name(tx, sender)?;
     system_message(
         tx,
@@ -740,19 +746,21 @@ impl Prometh {
             "UPDATE groups SET version = version + 1 WHERE id = ?1",
             params![&group_id[..]],
         )?;
-        let update = build_update(&tx, &me, group_id)?;
+        let updates = crate::biggroups::update_bodies(&tx, &me, group_id)?;
         for id in recipients {
             if let Some(session) = sessions.get_mut(&id) {
-                send_to(
-                    &tx,
-                    &me,
-                    &pickle_key,
-                    id,
-                    session,
-                    update.clone(),
-                    None,
-                    now,
-                )?;
+                for update in &updates {
+                    send_to(
+                        &tx,
+                        &me,
+                        &pickle_key,
+                        id,
+                        session,
+                        update.clone(),
+                        None,
+                        now,
+                    )?;
+                }
             }
         }
         tx.commit()?;
@@ -784,7 +792,7 @@ impl Prometh {
             return Err(Error::InvalidGroup("wybierz co najmniej jedną osobę"));
         }
         if members.len() + 1 > MAX_GROUP_MEMBERS {
-            return Err(Error::InvalidGroup("grupa może mieć najwyżej 50 osób"));
+            return Err(Error::InvalidGroup("grupa może mieć najwyżej 500 osób"));
         }
         self.check_new_members(&members)?;
         let group_id: GroupId = random_bytes()?;
@@ -830,7 +838,7 @@ impl Prometh {
             return Ok(());
         }
         if current.len() + added.len() + 1 > MAX_GROUP_MEMBERS {
-            return Err(Error::InvalidGroup("grupa może mieć najwyżej 50 osób"));
+            return Err(Error::InvalidGroup("grupa może mieć najwyżej 500 osób"));
         }
         self.check_new_members(&added)?;
         let group = *group_id;
@@ -877,6 +885,7 @@ impl Prometh {
                 "DELETE FROM group_members WHERE group_id = ?1 AND contact_id = ?2",
                 params![&group[..], contact_id],
             )?;
+            crate::biggroups::rotate(tx, &group)?;
             system_message(
                 tx,
                 &group,
@@ -970,6 +979,7 @@ impl Prometh {
             params![&group_id[..]],
         )?;
         system_message(&tx, group_id, &Notice::YouLeft.encode(), true, now)?;
+        crate::biggroups::forget_group(&tx, group_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -1034,11 +1044,35 @@ impl Prometh {
                 &group_id[..]
             ],
         )?;
+        let large = members.len() > crate::biggroups::SENDER_KEYS_FROM;
+        if large {
+            // Duża grupa: jedna wiadomość Megolm dla wszystkich (US-8.4).
+            let body = Body::GroupText {
+                group_id: *group_id,
+                id,
+                sent_at: now,
+                text: text.to_owned(),
+                reply_to,
+            };
+            crate::biggroups::send_with_sender_key(
+                &tx,
+                &me,
+                &pickle_key,
+                group_id,
+                &mut sessions,
+                body,
+                &id,
+                now,
+            )?;
+        }
         for member in members {
             tx.execute(
                 "INSERT INTO group_deliveries (message_id, contact_id, status) VALUES (?1, ?2, 0)",
                 params![&id[..], member],
             )?;
+            if large {
+                continue;
+            }
             if let Some(session) = sessions.get_mut(&member) {
                 let body = Body::GroupText {
                     group_id: *group_id,
@@ -1227,34 +1261,5 @@ impl Prometh {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::frame::MAX_PAYLOAD;
-
-    /// Pełny stan największej grupy z najdłuższymi nazwami mieści się w jednej ramce
-    /// (z zapasem na nagłówek i uwierzytelnienie Olm).
-    #[test]
-    fn largest_group_update_fits_in_a_frame() {
-        let members = (0..MAX_GROUP_MEMBERS)
-            .map(|i| GroupMemberWire {
-                curve25519: [i as u8; 32],
-                ed25519: [i as u8; 32],
-                onion: format!("{}.onion", "q".repeat(56)),
-                name: "ż".repeat(MAX_NAME_CHARS),
-                admin: i == 0,
-            })
-            .collect();
-        let body = Body::GroupUpdate {
-            group_id: [7; 16],
-            version: u64::MAX / 2,
-            name: "ż".repeat(MAX_NAME_CHARS),
-            members,
-        };
-        let len = Envelope::new(body).to_bytes().unwrap().len();
-        assert!(len + 200 < MAX_PAYLOAD, "{len} bajtów");
     }
 }

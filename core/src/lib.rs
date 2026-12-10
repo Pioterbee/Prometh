@@ -24,6 +24,7 @@
 //! ```
 
 mod backup;
+mod biggroups;
 mod disappearing;
 mod error;
 mod files;
@@ -43,6 +44,7 @@ mod store;
 mod types;
 
 pub use backup::{is_safe_relative_path, BackupFile, MIN_BACKUP_PASSWORD_CHARS};
+pub use biggroups::SENDER_KEYS_FROM;
 pub use error::{Error, Result};
 pub use files::sanitize_file_name;
 pub use frame::{FRAME_SIZES, MAX_PAYLOAD};

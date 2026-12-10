@@ -1114,11 +1114,18 @@ impl Prometh {
             (Some(contact_id), Payload::Olm(_)) => {
                 self.receive_from_contact(contact_id, frame, &hash, now)
             }
+            (Some(contact_id), Payload::Megolm(p)) => {
+                if self.contact(contact_id)?.state == ContactState::Blocked {
+                    return Ok(Event::Rejected(RejectReason::Blocked));
+                }
+                let p = p.clone();
+                self.receive_megolm(contact_id, &p, &hash, now)
+            }
             (None, _) => self.receive_hello(frame, &hash, now),
         }
     }
 
-    fn mark_seen(tx: &Transaction, hash: &[u8; 32], now: i64) -> Result<()> {
+    pub(crate) fn mark_seen(tx: &Transaction, hash: &[u8; 32], now: i64) -> Result<()> {
         tx.execute(
             "INSERT OR IGNORE INTO seen_frames (hash, seen_at) VALUES (?1, ?2)",
             params![&hash[..], now],
@@ -1535,6 +1542,41 @@ impl Prometh {
                 }
                 renew_after = outcome.renew;
                 outcome.event
+            }
+            Body::GroupUpdatePart {
+                group_id,
+                version,
+                name,
+                part,
+                parts,
+                members,
+            } => {
+                match crate::biggroups::receive_update_part(
+                    &tx, contact_id, group_id, version, &name, part, parts, &members,
+                )? {
+                    None => Event::Duplicate,
+                    Some((name, members)) => {
+                        let outcome = groups::receive_update(
+                            &tx, &me_keys, contact_id, group_id, version, name, members, now,
+                        )?;
+                        renew_after = outcome.renew;
+                        match outcome.event {
+                            // Odrzucona całość — części już zużyte, nic więcej do zrobienia.
+                            Event::Rejected(_) => Event::Duplicate,
+                            e => e,
+                        }
+                    }
+                }
+            }
+            Body::GroupSenderKey { group_id, key } => {
+                crate::biggroups::receive_sender_key(
+                    &tx,
+                    &self.pickle_key,
+                    contact_id,
+                    group_id,
+                    &key,
+                )?;
+                Event::Duplicate
             }
             Body::GroupText {
                 group_id,
