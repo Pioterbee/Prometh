@@ -14,7 +14,10 @@ cd "$ROOT"
 # krzywych (curve25519-dalek, używana przez Tor) wybiera wtedy wersję AVX2
 # i proces ginie. Wersja bez wektorów działa wszędzie; na telefonach (ARM)
 # nic się nie zmienia.
-export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'
+# (build-apk.sh ustawia flagi sam — razem z usuwaniem ścieżek komputera.)
+if [ -z "${PROMETH_RUSTFLAGS_SET:-}" ]; then
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'
+fi
 
 echo "==> Kompilacja libprometh_ffi.so (arm64-v8a, armeabi-v7a, x86_64)"
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \

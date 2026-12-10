@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Powtarzalna kompilacja APK (TS-9): te same źródła → te same bajty,
+# niezależnie od komputera i katalogu, w którym się buduje.
+#
+# Przypięte: Rust (rust-toolchain.toml), Android NDK (niżej), Gradle (wrapper),
+# wtyczki i biblioteki (Gradle, Cargo.lock), JDK 17 (CI).
+#
+# Użycie: scripts/build-apk.sh [dodatkowe zadania Gradle, np. testDebugUnitTest]
+# Wynik: android/app/build/outputs/apk/debug/*.apk + SHA256SUMS
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+NDK_VERSION="27.3.13750724"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+: "${SDK:?Ustaw ANDROID_HOME na katalog Android SDK}"
+export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+if [ ! -d "$ANDROID_NDK_HOME" ]; then
+  echo "==> Instalacja Android NDK $NDK_VERSION"
+  yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+fi
+
+# Ścieżki komputera budującego nie mogą trafić do biblioteki (komunikaty
+# błędów, informacje o plikach źródłowych).
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+REMAP="--remap-path-prefix=$ROOT=/prometh --remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$RUSTUP_HOME_DIR=/rustup"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$REMAP"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="$REMAP"
+# x86_64: dodatkowo kryptografia bez AVX2 (BlueStacks) — zob. build-android-core.sh.
+export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="$REMAP --cfg curve25519_dalek_backend=\"serial\""
+export PROMETH_RUSTFLAGS_SET=1
+
+# Kod wersji z historii gita: ten sam commit → ten sam numer, kolejne
+# commity na main → rosnące numery (aktualizacje się instalują).
+# Wymaga pełnej historii (actions/checkout z fetch-depth: 0).
+export PROMETH_VERSION_CODE="${PROMETH_VERSION_CODE:-$(( 100 + $(git rev-list --count HEAD) ))}"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+echo "==> Kod wersji $PROMETH_VERSION_CODE, czas źródeł $SOURCE_DATE_EPOCH"
+
+./scripts/build-android-core.sh
+
+cd android
+./gradlew --no-daemon assembleDebug "$@"
+cd app/build/outputs/apk/debug
+sha256sum *.apk | tee SHA256SUMS

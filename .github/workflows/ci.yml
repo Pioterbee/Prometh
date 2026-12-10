@@ -17,8 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.97.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Formatowanie
@@ -35,7 +36,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
       - uses: Swatinem/rust-cache@v2
       - name: Dwa węzły Prometh rozmawiają przez Tor
         run: cargo test -p prometh-net --test tor_live -- --ignored --nocapture
@@ -46,27 +49,28 @@ jobs:
     needs: core
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: dtolnay/rust-toolchain@stable
+          java-version: "17.0.21"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.97.0"
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
       - name: Instalacja cargo-ndk
-        run: cargo install cargo-ndk --locked
-      - name: Rdzeń na Androida + powiązania Kotlin
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Kod wersji z historii gita (powtarzalna kompilacja)
         run: |
-          # NDK jest preinstalowany na maszynach GitHuba; ścieżkę podaje zmienna runnera.
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          ./scripts/build-android-core.sh
+          echo "PROMETH_VERSION_CODE=$(( 100 + $(git rev-list --count HEAD) ))" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Budowanie APK i testy JVM
-        working-directory: android
-        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
+      - name: Rdzeń, powiązania Kotlin, APK i testy JVM
+        run: ./scripts/build-apk.sh testDebugUnitTest
       - name: Rozmiary APK
         run: ls -la android/app/build/outputs/apk/debug/
       - name: Włączenie KVM dla emulatora
@@ -86,7 +90,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: prometh-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS
           if-no-files-found: error
 
   release:
@@ -111,9 +117,12 @@ jobs:
           mv apk/*arm64-v8a*.apk prometh-testowa.apk
           mv apk/*armeabi-v7a*.apk prometh-testowa-armv7.apk
           mv apk/*x86_64*.apk prometh-testowa-x86_64.apk
+          # Sumy kontrolne — do sprawdzenia powtarzalnej kompilacji (TS-9).
+          sha256sum prometh-testowa*.apk > SHA256SUMS
+          cat SHA256SUMS
           gh release delete wersja-testowa --yes --cleanup-tag --repo "$REPO" || true
           gh release create wersja-testowa prometh-testowa.apk prometh-testowa-armv7.apk \
-            prometh-testowa-x86_64.apk \
+            prometh-testowa-x86_64.apk SHA256SUMS \
             --repo "$REPO" --prerelease --target "$GITHUB_SHA" \
             --title "Wersja testowa (build $GITHUB_RUN_NUMBER)" \
-            --notes "Automatyczny build z gałęzi main (commit ${GITHUB_SHA::7}). Wersja testowa — bez audytu bezpieczeństwa. Instalacja: pobierz prometh-testowa.apk na telefonie i otwórz go (wymaga zgody na instalację z nieznanych źródeł). Plik -armv7 jest tylko dla starszych, 32-bitowych telefonów. Plik -x86_64 jest dla emulatorów na komputerze (BlueStacks w wersji Android 9 lub nowszej 64-bit, emulator Android Studio)."
+            --notes "Automatyczny build z gałęzi main (commit ${GITHUB_SHA::7}). Wersja testowa — bez audytu bezpieczeństwa. Instalacja: pobierz prometh-testowa.apk na telefonie i otwórz go (wymaga zgody na instalację z nieznanych źródeł). Plik -armv7 jest tylko dla starszych, 32-bitowych telefonów. Plik -x86_64 jest dla emulatorów na komputerze (BlueStacks w wersji Android 9 lub nowszej 64-bit, emulator Android Studio). SHA256SUMS: sumy kontrolne — każdy może zbudować APK ze źródeł i porównać (zob. README, „Powtarzalna kompilacja”)."
