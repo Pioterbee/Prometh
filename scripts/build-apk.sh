@@ -28,11 +28,14 @@ fi
 export CARGO_TARGET_DIR="${PROMETH_TARGET_DIR:-/tmp/prometh-build}"
 
 # Ścieżki komputera budującego nie mogą trafić do biblioteki (komunikaty
-# błędów, informacje o plikach źródłowych) — ani z Rusta, ani z kodu C.
+# błędów, informacje o plikach źródłowych).
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
 REMAP="--remap-path-prefix=$ROOT=/prometh --remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$RUSTUP_HOME_DIR=/rustup --remap-path-prefix=$CARGO_TARGET_DIR=/build"
-CMAP="-ffile-prefix-map=$ROOT=/prometh -ffile-prefix-map=$CARGO_HOME_DIR=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/build"
+# Kod C (OpenSSL, SQLCipher) budowany jest w katalogu kompilacji. Flagi C
+# trafiają dosłownie do biblioteki (OpenSSL zapisuje wiersz kompilatora),
+# więc nie mogą zawierać ścieżek zależnych od komputera — tylko stały katalog.
+CMAP="-ffile-prefix-map=$CARGO_TARGET_DIR=/build"
 for t in aarch64_linux_android armv7_linux_androideabi x86_64_linux_android; do
   export "CFLAGS_$t=$CMAP"
   export "CXXFLAGS_$t=$CMAP"
