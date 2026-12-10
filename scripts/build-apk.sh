@@ -22,11 +22,21 @@ if [ ! -d "$ANDROID_NDK_HOME" ]; then
   yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
 fi
 
+# Stały katalog kompilacji, niezależny od miejsca, w którym leżą źródła:
+# biblioteki w C (SQLCipher, OpenSSL) zapisują ścieżki swojego katalogu
+# kompilacji w pliku wynikowym.
+export CARGO_TARGET_DIR="${PROMETH_TARGET_DIR:-/tmp/prometh-build}"
+
 # Ścieżki komputera budującego nie mogą trafić do biblioteki (komunikaty
-# błędów, informacje o plikach źródłowych).
+# błędów, informacje o plikach źródłowych) — ani z Rusta, ani z kodu C.
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-REMAP="--remap-path-prefix=$ROOT=/prometh --remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$RUSTUP_HOME_DIR=/rustup"
+REMAP="--remap-path-prefix=$ROOT=/prometh --remap-path-prefix=$CARGO_HOME_DIR=/cargo --remap-path-prefix=$RUSTUP_HOME_DIR=/rustup --remap-path-prefix=$CARGO_TARGET_DIR=/build"
+CMAP="-ffile-prefix-map=$ROOT=/prometh -ffile-prefix-map=$CARGO_HOME_DIR=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/build"
+for t in aarch64_linux_android armv7_linux_androideabi x86_64_linux_android; do
+  export "CFLAGS_$t=$CMAP"
+  export "CXXFLAGS_$t=$CMAP"
+done
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$REMAP"
 export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="$REMAP"
 # x86_64: dodatkowo kryptografia bez AVX2 (BlueStacks) — zob. build-android-core.sh.

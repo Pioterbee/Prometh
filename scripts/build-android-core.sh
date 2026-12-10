@@ -28,8 +28,8 @@ echo "==> Generowanie powiązań Kotlin (UniFFI)"
 # Wersja debug: wydanie ma przycięte symbole, a z nimi metadane UniFFI.
 cargo build -p prometh-ffi
 case "$(uname -s)" in
-  Darwin) HOST_LIB=target/debug/libprometh_ffi.dylib ;;
-  *)      HOST_LIB=target/debug/libprometh_ffi.so ;;
+  Darwin) HOST_LIB=${CARGO_TARGET_DIR:-target}/debug/libprometh_ffi.dylib ;;
+  *)      HOST_LIB=${CARGO_TARGET_DIR:-target}/debug/libprometh_ffi.so ;;
 esac
 rm -rf android/app/src/generated/kotlin
 cargo run -p prometh-ffi --bin uniffi-bindgen -- generate \
