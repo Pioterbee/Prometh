@@ -47,10 +47,9 @@ object PowerMode {
     /** Szacowane opóźnienie wiadomości w trybie (pokazywane w ustawieniach). */
     fun delayText(saver: Boolean): String = if (saver) {
         val minutes = saverIntervalMs() / 60_000
-        "Wiadomości mogą czekać do ok. $minutes min (dłużej, gdy telefon jest w głębokim uśpieniu). " +
-            "Przy otwartej aplikacji — kilka sekund."
+        tr(R.string.saver_delay, minutes)
     } else {
-        "Wiadomości dochodzą zwykle w kilka sekund."
+        tr(R.string.saver_delay_off)
     }
 
     /** Wywoływane przy starcie aplikacji. */

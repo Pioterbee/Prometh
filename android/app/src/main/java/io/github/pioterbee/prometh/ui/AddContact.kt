@@ -1,5 +1,9 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -94,10 +98,10 @@ fun AddContactScreen(nav: Navigator) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Dodaj kontakt") },
+                title = { Text(tr(R.string.add_contact)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -107,19 +111,18 @@ fun AddContactScreen(nav: Navigator) {
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Pokaż ten kod znajomemu", style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.show_code), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(12.dp))
             if (qrImage != null) {
                 Image(
                     bitmap = qrImage,
-                    contentDescription = "Twój kod QR",
+                    contentDescription = tr(R.string.your_qr),
                     modifier = Modifier.size(260.dp).clip(RoundedCornerShape(12.dp)).background(Color.White),
                 )
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Kod jest jednorazowy i odświeża się co 10 minut. " +
-                    "Kontakt dodany przy spotkaniu jest od razu zweryfikowany.",
+                tr(R.string.qr_info),
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -130,18 +133,18 @@ fun AddContactScreen(nav: Navigator) {
                     scanner.launch(
                         ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setPrompt("Zeskanuj kod Prometh znajomego")
+                            .setPrompt(tr(R.string.scan_prompt))
                             .setBeepEnabled(false)
                             .setOrientationLocked(false),
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Skanuj kod znajomego") }
+            ) { Text(tr(R.string.scan_code)) }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = { nav.push(Screen.NearbyAdd) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Znajdź osobę obok (Bluetooth / Wi-Fi)") }
+            ) { Text(tr(R.string.find_nearby)) }
 
             error?.let {
                 Spacer(Modifier.height(12.dp))
@@ -152,11 +155,10 @@ fun AddContactScreen(nav: Navigator) {
             HorizontalDivider()
             Spacer(Modifier.height(24.dp))
 
-            Text("Nie możecie się spotkać?", style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.cant_meet), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(8.dp))
             Text(
-                "Wyślij jednorazowy link SMS-em lub innym komunikatorem. Link jest ważny 24 godziny. " +
-                    "Po dodaniu porównajcie numer bezpieczeństwa.",
+                tr(R.string.link_info),
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -170,10 +172,10 @@ fun AddContactScreen(nav: Navigator) {
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Dodaj mnie w Prometh — prywatnym komunikatorze bez serwera:\n$link",
+                                    tr(R.string.invite_share_text, link),
                                 )
                             }
-                            context.startActivity(Intent.createChooser(send, "Udostępnij zaproszenie"))
+                            context.startActivity(Intent.createChooser(send, tr(R.string.share_invite)))
                         }
                         .onFailure { error = it.userMessage() }
                 },
@@ -181,21 +183,21 @@ fun AddContactScreen(nav: Navigator) {
             ) {
                 Icon(Icons.Default.Share, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Udostępnij link zaproszenia")
+                Text(tr(R.string.share_invite_link))
             }
 
             Spacer(Modifier.height(20.dp))
-            Text("Dostałeś link?", style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.got_link), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = pasted,
                 onValueChange = { pasted = it; error = null },
-                label = { Text("Wklej link zaproszenia") },
+                label = { Text(tr(R.string.paste_link)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(enabled = pasted.isNotBlank(), onClick = { accept(pasted) }) { Text("Dodaj") }
+                TextButton(enabled = pasted.isNotBlank(), onClick = { accept(pasted) }) { Text(tr(R.string.add)) }
             }
         }
     }
@@ -215,10 +217,10 @@ private fun WaitingForOnion(nav: Navigator) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Dodaj kontakt") },
+                title = { Text(tr(R.string.add_contact)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -234,8 +236,7 @@ private fun WaitingForOnion(nav: Navigator) {
             Text(networkLabel(AppState.net), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Zaproszenie zawiera Twój adres w sieci Tor. Przy pierwszym uruchomieniu " +
-                    "jego przygotowanie może potrwać minutę lub dwie.",
+                tr(R.string.onion_pending_info),
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

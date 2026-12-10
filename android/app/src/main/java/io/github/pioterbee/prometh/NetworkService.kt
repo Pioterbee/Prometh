@@ -25,7 +25,7 @@ class NetworkService : Service() {
         ServiceCompat.startForeground(
             this,
             Notifications.CONNECTION_ID,
-            Notifications.connection(this, "Odbieranie wiadomości przez sieć Tor"),
+            Notifications.connection(this, tr(R.string.notif_receiving)),
             type,
         )
         PromethApp.instance.ensureNetwork()

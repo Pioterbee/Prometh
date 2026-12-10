@@ -15,6 +15,7 @@ import io.github.pioterbee.prometh.core.NetworkPhase
 import io.github.pioterbee.prometh.core.NetworkStatus
 import io.github.pioterbee.prometh.core.PromethCore
 import io.github.pioterbee.prometh.core.qrInviteTtlMs
+import io.github.pioterbee.prometh.core.setLanguage
 import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -125,6 +126,16 @@ class OnDeviceTest {
         assertEquals(2u, mine.recipients)
         assertEquals(1u, a.group(g).unread)
         assertEquals(1, b.contacts().size) // Celina tylko w grupie
+
+        // Komunikaty systemowe w języku telefonu (TS-10).
+        try {
+            setLanguage("en-US")
+            assertEquals("Ania added you to the group", b.groupMessages(g).first { it.system }.text)
+            setLanguage("pl-PL")
+            assertEquals("Ania dodaje cię do grupy", b.groupMessages(g).first { it.system }.text)
+        } finally {
+            setLanguage(currentLanguageTag())
+        }
 
         a.close()
         b.close()

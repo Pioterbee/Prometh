@@ -1,5 +1,10 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,10 +67,10 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (contact.state == ContactState.GROUP_ONLY) "Członek grupy" else "Kontakt") },
+                title = { Text(if (contact.state == ContactState.GROUP_ONLY) tr(R.string.group_member) else tr(R.string.contact)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -81,7 +86,7 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                     Text(contact.displayName, style = MaterialTheme.typography.titleLarge)
                     if (contact.localName != null) {
                         Text(
-                            "Nazwa ustawiona przez kontakt: ${contact.name}",
+                            tr(R.string.name_set_by_contact, contact.name),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -90,9 +95,7 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
 
             if (contact.state == ContactState.GROUP_ONLY) {
                 Text(
-                    "Tę osobę przedstawił administrator grupy — nie ma jej w Twoich kontaktach. " +
-                        "Porównajcie numer bezpieczeństwa, żeby mieć pewność, że to naprawdę ona. " +
-                        "Żeby pisać prywatnie, dodajcie się do kontaktów kodem QR.",
+                    tr(R.string.introduced_info),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -100,7 +103,7 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
             // Numer bezpieczeństwa (US-2.3)
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Numer bezpieczeństwa", style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.safety_number), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                     Spacer(Modifier.height(12.dp))
                     Text(
                         formatSafetyNumber(safety),
@@ -110,17 +113,16 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "Porównaj ten numer z ${contact.name} — osobiście albo przez telefon. " +
-                            "Jeśli jest identyczny, nikt nie podszywa się pod żadne z Was.",
+                        tr(R.string.safety_compare, contact.name),
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(12.dp))
                     if (contact.verified) {
-                        Text("✓ Zweryfikowany", color = MaterialTheme.colorScheme.primary)
+                        Text(tr(R.string.verified_check), color = MaterialTheme.colorScheme.primary)
                     } else {
                         Button(onClick = { mutate { core.markVerified(contactId) } }) {
-                            Text("Numery są zgodne — oznacz jako zweryfikowany")
+                            Text(tr(R.string.mark_verified))
                         }
                     }
                 }
@@ -130,8 +132,8 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
             OutlinedTextField(
                 value = localName,
                 onValueChange = { if (it.length <= 40) localName = it },
-                label = { Text("Twoja nazwa dla tego kontaktu") },
-                supportingText = { Text("Widoczna tylko u Ciebie") },
+                label = { Text(tr(R.string.your_name_for_contact)) },
+                supportingText = { Text(tr(R.string.visible_only_to_you)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -139,21 +141,21 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                 TextButton(onClick = {
                     mutate { core.renameContact(contactId, localName.trim().ifEmpty { null }) }
                         .onFailure { error = it.userMessage() }
-                }) { Text("Zapisz nazwę") }
+                }) { Text(tr(R.string.save_name)) }
             }
 
             // Znikające wiadomości (US-7.1)
             if (contact.state == ContactState.ACTIVE) {
-                Text("Znikające wiadomości", style = MaterialTheme.typography.titleMedium)
+                Text(tr(R.string.disappearing), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Wiadomości znikają z obu telefonów po wybranym czasie od przeczytania. " +
-                        "Ustawienie widzicie oboje i nie trafia do kopii zapasowej.",
+                    tr(R.string.disappearing_info),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 (listOf(0u) + disappearingOptions()).forEach { secs ->
                     Row(
                         Modifier.fillMaxWidth().selectable(
                             selected = contact.disappearSecs == secs,
+                            role = Role.RadioButton,
                             onClick = {
                                 mutate { core.setDisappearing(contactId, secs, now()) }
                                     .onFailure { error = it.userMessage() }
@@ -174,12 +176,12 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                 OutlinedButton(
                     onClick = { mutate { core.unblockContact(contactId, now()) }.onFailure { error = it.userMessage() } },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Odblokuj") }
+                ) { Text(tr(R.string.unlock)) }
             } else if (contact.state == ContactState.ACTIVE) {
                 OutlinedButton(
                     onClick = { mutate { core.blockContact(contactId) } },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Zablokuj") }
+                ) { Text(tr(R.string.block)) }
             }
             if ((contact.state == ContactState.ACTIVE || contact.state == ContactState.GROUP_ONLY) &&
                 !contact.renewingSession
@@ -187,16 +189,16 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
                 OutlinedButton(
                     onClick = { mutate { core.renewSession(contactId, now()) }.onFailure { error = it.userMessage() } },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Odnów połączenie szyfrowane") }
+                ) { Text(tr(R.string.renew_session)) }
                 Text(
-                    "Użyj, jeśli wiadomości od tej osoby przestały dochodzić.",
+                    tr(R.string.renew_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (contact.state != ContactState.GROUP_ONLY) {
                 OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Usuń kontakt", color = MaterialTheme.colorScheme.error)
+                    Text(tr(R.string.delete_contact), color = MaterialTheme.colorScheme.error)
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -206,24 +208,23 @@ fun ContactInfoScreen(nav: Navigator, contactId: Long) {
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Usunąć ${contact.displayName}?") },
+            title = { Text(tr(R.string.delete_contact_q, contact.displayName)) },
             text = {
                 Text(
-                    "Sesja szyfrowania zostanie usunięta. Czy zachować historię rozmowy?\n\n" +
-                        "Jeśli jesteście razem w grupie, ta osoba zostanie w niej jako członek grupy.",
+                    tr(R.string.delete_contact_info),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
                     mutate { core.deleteContact(contactId, false) }
-                }) { Text("Usuń z historią") }
+                }) { Text(tr(R.string.delete_with_history)) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     confirmDelete = false
                     mutate { core.deleteContact(contactId, true) }
-                }) { Text("Zachowaj historię") }
+                }) { Text(tr(R.string.keep_history)) }
             },
         )
     }

@@ -1,5 +1,9 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Bitmap
@@ -175,7 +179,7 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { nav.push(Screen.ContactInfo(contactId)) },
+                        modifier = Modifier.clickable(onClickLabel = tr(R.string.contact_info)) { nav.push(Screen.ContactInfo(contactId)) },
                     ) {
                         Avatar(contact.displayName, size = 36)
                         Spacer(Modifier.width(12.dp))
@@ -196,7 +200,7 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                             Spacer(Modifier.width(4.dp))
                             Icon(
                                 Icons.Default.CheckCircle,
-                                contentDescription = "Zweryfikowany",
+                                contentDescription = tr(R.string.verified),
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -205,12 +209,12 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                 },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
                 actions = {
                     IconButton(onClick = { nav.push(Screen.ContactInfo(contactId)) }) {
-                        Icon(Icons.Default.Info, contentDescription = "Informacje o kontakcie")
+                        Icon(Icons.Default.Info, contentDescription = tr(R.string.contact_info))
                     }
                 },
             )
@@ -226,14 +230,14 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        if (r.outgoing) "Odpowiedź na Twoją wiadomość" else "Odpowiedź: ${contact.displayName}",
+                                        if (r.outgoing) tr(R.string.reply_to_you) else tr(R.string.reply_to_name, contact.displayName),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Text(snippet(r), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = { replyTo = null }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Anuluj odpowiedź")
+                                    Icon(Icons.Default.Close, contentDescription = tr(R.string.cancel_reply))
                                 }
                             }
                         }
@@ -251,12 +255,12 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(enabled = !sending, onClick = { pickFile.launch("*/*") }) {
-                                Icon(Icons.Default.Add, contentDescription = "Dołącz zdjęcie lub plik")
+                                Icon(Icons.Default.Add, contentDescription = tr(R.string.attach))
                             }
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = { draft = it; error = null },
-                                placeholder = { Text("Wiadomość") },
+                                placeholder = { Text(tr(R.string.message_hint)) },
                                 maxLines = 5,
                                 modifier = Modifier.weight(1f),
                             )
@@ -271,7 +275,7 @@ fun ChatScreen(nav: Navigator, contactId: Long, focus: String? = null) {
                                         .onFailure { error = it.userMessage() }
                                 },
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Wyślij")
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = tr(R.string.send))
                             }
                         }
                     }
@@ -333,31 +337,29 @@ private fun StateBanner(contact: Contact) {
         ) {
             Column(Modifier.padding(16.dp)) {
                 Text(
-                    "${contact.name} chce dodać Cię do kontaktów.",
+                    tr(R.string.contact_request_banner, contact.name),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                    "Zaakceptuj tylko, jeśli znasz tę osobę. Po akceptacji porównajcie numer bezpieczeństwa.",
+                    tr(R.string.accept_hint),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { mutate { core.approveContact(contact.id, now()) } }) { Text("Akceptuj") }
-                    OutlinedButton(onClick = { mutate { core.rejectContact(contact.id) } }) { Text("Odrzuć") }
+                    Button(onClick = { mutate { core.approveContact(contact.id, now()) } }) { Text(tr(R.string.accept)) }
+                    OutlinedButton(onClick = { mutate { core.rejectContact(contact.id) } }) { Text(tr(R.string.decline)) }
                 }
             }
         }
         ContactState.AWAITING_ACCEPTANCE -> InfoBanner(
-            "Łączenie z ${contact.name}… Wiadomości zostaną wysłane, gdy kontakt " +
-                "będzie online i potwierdzi znajomość.",
+            tr(R.string.chat_connecting, contact.name),
         )
-        ContactState.BLOCKED -> InfoBanner("Ten kontakt jest zablokowany.")
+        ContactState.BLOCKED -> InfoBanner(tr(R.string.contact_blocked))
         ContactState.GROUP_ONLY -> InfoBanner(
-            "${contact.name} jest tylko członkiem Twoich grup. Żeby pisać prywatnie, dodajcie się do kontaktów.",
+            tr(R.string.chat_group_member_only, contact.name),
         )
         ContactState.ACTIVE -> if (contact.renewingSession) {
             InfoBanner(
-                "Odnawianie szyfrowania z ${contact.name} po przeniesieniu konta. " +
-                    "Wiadomości wyślą się automatycznie, gdy kontakt będzie online.",
+                tr(R.string.chat_renewing, contact.name),
             )
         }
     }
@@ -434,12 +436,13 @@ private fun Bubble(
                                 mine && m.status == MessageStatus.FAILED -> mutate { core.retryFailed(m.id, now()) }
                                 canOpen -> withFile { f ->
                                     if (!Attachments.open(context, f, att!!.mime)) {
-                                        onError("Brak aplikacji do otwarcia tego pliku — zapisz go na telefonie.")
+                                        onError(tr(R.string.no_app_for_file))
                                     }
                                 }
                             }
                         },
                         onLongClick = { menu = true },
+                        onLongClickLabel = tr(R.string.a11y_message_options),
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
@@ -489,7 +492,7 @@ private fun Bubble(
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         )
                         Text(
-                            (if (mine) "Wysyłanie " else "Odbieranie ") + "${(fraction * 100).toInt()}%",
+                            (if (mine) tr(R.string.sending_prefix) else tr(R.string.receiving_prefix)) + "${(fraction * 100).toInt()}%",
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -500,6 +503,9 @@ private fun Bubble(
                     m.expiresAt?.let { exp ->
                         Text(
                             "⏱ " + remaining(exp) + " ",
+                            modifier = Modifier.semantics {
+                                contentDescription = tr(R.string.a11y_disappears_in, remaining(exp))
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -515,10 +521,18 @@ private fun Bubble(
                             when (m.status) {
                                 MessageStatus.PENDING ->
                                     if (isReachable(contact) || AppState.nearby.containsKey(contact.id)) "🕓"
-                                    else "🕓 dotrze, gdy ${contact.displayName} będzie online"
+                                    else tr(R.string.arrives_when_online, contact.displayName)
                                 MessageStatus.DELIVERED -> "✓"
                                 MessageStatus.READ -> "✓✓"
-                                MessageStatus.FAILED -> "nie wysłano — dotknij, aby ponowić"
+                                MessageStatus.FAILED -> tr(R.string.not_sent_retry)
+                            },
+                            modifier = Modifier.semantics {
+                                contentDescription = when (m.status) {
+                                    MessageStatus.PENDING -> tr(R.string.status_pending)
+                                    MessageStatus.DELIVERED -> tr(R.string.status_delivered)
+                                    MessageStatus.READ -> tr(R.string.status_read)
+                                    MessageStatus.FAILED -> tr(R.string.not_sent_retry)
+                                }
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (m.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error
@@ -550,25 +564,25 @@ private fun Bubble(
                             }) { Text(e, style = MaterialTheme.typography.titleLarge) }
                         }
                     }
-                    DropdownMenuItem(text = { Text("Odpowiedz") }, onClick = { menu = false; onReply() })
+                    DropdownMenuItem(text = { Text(tr(R.string.reply)) }, onClick = { menu = false; onReply() })
                 }
                 if (m.text.isNotBlank()) {
-                    DropdownMenuItem(text = { Text("Kopiuj tekst") }, onClick = {
+                    DropdownMenuItem(text = { Text(tr(R.string.copy_text)) }, onClick = {
                         menu = false
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
                     })
                 }
-                DropdownMenuItem(text = { Text("Szczegóły") }, onClick = {
+                DropdownMenuItem(text = { Text(tr(R.string.details)) }, onClick = {
                     menu = false
                     details = true
                 })
-                DropdownMenuItem(text = { Text("Usuń u mnie") }, onClick = {
+                DropdownMenuItem(text = { Text(tr(R.string.delete_for_me)) }, onClick = {
                     menu = false
                     confirmDelete = true
                 })
                 if (canOpen) {
-                    DropdownMenuItem(text = { Text("Zapisz na telefonie") }, onClick = {
+                    DropdownMenuItem(text = { Text(tr(R.string.save_to_phone)) }, onClick = {
                         menu = false
                         withFile { f ->
                             pendingSave = f
@@ -584,20 +598,22 @@ private fun Bubble(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Usunąć wiadomość?") },
+            title = { Text(tr(R.string.delete_message_q)) },
             text = {
                 Text(
-                    "Wiadomość" + (if (att != null) " i plik znikną" else " zniknie") +
-                        " tylko z tego telefonu. U ${contact.displayName} zostaje.",
+                    tr(
+                        if (att != null) R.string.delete_message_file_info else R.string.delete_message_info,
+                        contact.displayName,
+                    ),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
                     mutate { core.deleteMessage(m.id) }.onFailure { onError(it.userMessage()) }
-                }) { Text("Usuń") }
+                }) { Text(tr(R.string.delete)) }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Anuluj") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr(R.string.cancel)) } },
         )
     }
 }
@@ -606,9 +622,9 @@ private fun Bubble(
 private fun remaining(expiresAt: Long): String {
     val s = ((expiresAt - now()) / 1000).coerceAtLeast(0)
     return when {
-        s < 60 -> "${s} s"
-        s < 3600 -> "${s / 60} min"
-        s < 86_400 -> "${s / 3600} godz."
-        else -> "${s / 86_400} dni"
+        s < 60 -> tr(R.string.remaining_s, s)
+        s < 3600 -> tr(R.string.remaining_min, s / 60)
+        s < 86_400 -> tr(R.string.remaining_h, s / 3600)
+        else -> tr(R.string.remaining_d, s / 86_400)
     }
 }

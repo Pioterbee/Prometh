@@ -1,5 +1,9 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
@@ -62,8 +66,8 @@ fun askBiometric(activity: FragmentActivity, onSuccess: () -> Unit) {
     )
     prompt.authenticate(
         BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Odblokuj Prometh")
-            .setNegativeButtonText("Użyj PIN-u")
+            .setTitle(tr(R.string.unlock_prometh))
+            .setNegativeButtonText(tr(R.string.use_pin))
             .setAllowedAuthenticators(BIOMETRIC_TYPES)
             .build(),
     )
@@ -98,9 +102,9 @@ fun LockScreen() {
             AppLock.Result.Ok -> AppState.locked = false
             is AppLock.Result.Wrong -> {
                 message = if (r.attemptsLeftBeforeDelay > 0) {
-                    "Zły PIN. Pozostało prób: ${r.attemptsLeftBeforeDelay}"
+                    tr(R.string.wrong_pin_left, r.attemptsLeftBeforeDelay)
                 } else {
-                    "Zły PIN. Kolejna pomyłka wstrzyma wpisywanie."
+                    tr(R.string.wrong_pin_last)
                 }
             }
             is AppLock.Result.LockedOut -> {
@@ -117,7 +121,7 @@ fun LockScreen() {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Prometh jest zablokowany", style = MaterialTheme.typography.headlineSmall)
+            Text(tr(R.string.prometh_locked), style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(24.dp))
             OutlinedTextField(
                 value = pin,
@@ -132,7 +136,7 @@ fun LockScreen() {
             Spacer(Modifier.height(8.dp))
             if (waiting) {
                 Text(
-                    "Za dużo błędnych prób. Spróbuj za ${((lockedUntil - nowTick) / 1000) + 1} s.",
+                    tr(R.string.too_many_attempts_wait, ((lockedUntil - nowTick) / 1000) + 1),
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
                 )
@@ -143,13 +147,13 @@ fun LockScreen() {
                 enabled = !waiting && pin.length >= AppLock.MIN_PIN,
                 onClick = { submit() },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Odblokuj") }
+            ) { Text(tr(R.string.unlock)) }
             if (canBio) {
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { askBiometric(activity!!) { AppState.locked = false } },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Użyj odcisku palca lub twarzy") }
+                ) { Text(tr(R.string.use_biometric)) }
             }
         }
     }
@@ -167,28 +171,42 @@ fun AppLockSettings() {
     var dialog by remember { mutableIntStateOf(0) } // 1 = ustaw PIN, 2 = potwierdź wyłączenie
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().toggleable(
+                value = enabled,
+                role = Role.Switch,
+                onValueChange = { on -> dialog = if (on) 1 else 2 },
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f)) {
-                Text("Blokada aplikacji", style = MaterialTheme.typography.titleMedium)
+                Text(tr(R.string.app_lock), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "PIN (min. 6 cyfr) przy otwieraniu Prometh.",
+                    tr(R.string.app_lock_info),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Switch(checked = enabled, onCheckedChange = { on -> dialog = if (on) 1 else 2 })
+            Switch(checked = enabled, onCheckedChange = null)
         }
         if (enabled) {
             if (activity != null && biometricsAvailable(activity)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Odcisk palca / twarz", Modifier.weight(1f))
-                    Switch(checked = bio, onCheckedChange = { lock.biometricEnabled = it; bio = it })
+                Row(
+                    Modifier.fillMaxWidth().toggleable(
+                        value = bio,
+                        role = Role.Switch,
+                        onValueChange = { lock.biometricEnabled = it; bio = it },
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tr(R.string.biometric), Modifier.weight(1f))
+                    Switch(checked = bio, onCheckedChange = null)
                 }
             }
-            Text("Blokuj po wyjściu z aplikacji:", style = MaterialTheme.typography.bodyMedium)
-            val labels = listOf("od razu", "po 1 min", "po 5 min", "po 30 min")
+            Text(tr(R.string.lock_after), style = MaterialTheme.typography.bodyMedium)
+            val labels = listOf(R.string.lock_immediately, R.string.lock_1min, R.string.lock_5min, R.string.lock_30min).map { tr(it) }
             AppLock.TIMEOUTS_MS.forEachIndexed { i, ms ->
                 Row(
-                    Modifier.fillMaxWidth().selectable(selected = timeout == ms, onClick = {
+                    Modifier.fillMaxWidth().selectable(selected = timeout == ms, role = Role.RadioButton, onClick = {
                         lock.timeoutMs = ms
                         timeout = ms
                     }),
@@ -198,7 +216,7 @@ fun AppLockSettings() {
                     Text(labels[i], Modifier.padding(start = 8.dp))
                 }
             }
-            TextButton(onClick = { dialog = 1 }) { Text("Zmień PIN") }
+            TextButton(onClick = { dialog = 1 }) { Text(tr(R.string.change_pin)) }
         }
     }
 
@@ -231,21 +249,20 @@ private fun SetPinDialog(onDone: (String) -> Unit, onCancel: () -> Unit) {
     val ok = AppLock.isValidPin(a) && a == b
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Ustaw PIN") },
+        title = { Text(tr(R.string.set_pin)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PinField(a, { a = it }, "Nowy PIN (6–12 cyfr)")
-                PinField(b, { b = it }, "Powtórz PIN")
-                if (b.isNotEmpty() && a != b) Text("PIN-y się różnią", color = MaterialTheme.colorScheme.error)
+                PinField(a, { a = it }, tr(R.string.new_pin))
+                PinField(b, { b = it }, tr(R.string.repeat_pin))
+                if (b.isNotEmpty() && a != b) Text(tr(R.string.pins_differ), color = MaterialTheme.colorScheme.error)
                 Text(
-                    "Zapamiętaj PIN — nie da się go odzyskać. Zapomniany PIN oznacza konieczność " +
-                        "przywrócenia konta z kopii zapasowej.",
+                    tr(R.string.pin_warning),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
         },
-        confirmButton = { TextButton(enabled = ok, onClick = { onDone(a) }) { Text("Zapisz") } },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Anuluj") } },
+        confirmButton = { TextButton(enabled = ok, onClick = { onDone(a) }) { Text(tr(R.string.save)) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(tr(R.string.cancel)) } },
     )
 }
 
@@ -255,10 +272,10 @@ private fun ConfirmPinDialog(lock: AppLock, onConfirmed: () -> Unit, onCancel: (
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Wyłączyć blokadę?") },
+        title = { Text(tr(R.string.disable_lock_q)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PinField(pin, { pin = it; error = null }, "Obecny PIN")
+                PinField(pin, { pin = it; error = null }, tr(R.string.current_pin))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -266,12 +283,12 @@ private fun ConfirmPinDialog(lock: AppLock, onConfirmed: () -> Unit, onCancel: (
             TextButton(onClick = {
                 when (lock.check(pin)) {
                     AppLock.Result.Ok -> onConfirmed()
-                    is AppLock.Result.Wrong -> error = "Zły PIN"
-                    is AppLock.Result.LockedOut -> error = "Za dużo prób — spróbuj później"
+                    is AppLock.Result.Wrong -> error = tr(R.string.wrong_pin)
+                    is AppLock.Result.LockedOut -> error = tr(R.string.too_many_attempts)
                 }
-            }) { Text("Wyłącz") }
+            }) { Text(tr(R.string.turn_off)) }
         },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Anuluj") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(tr(R.string.cancel)) } },
     )
 }
 

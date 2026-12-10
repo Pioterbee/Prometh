@@ -16,6 +16,7 @@ import io.github.pioterbee.prometh.core.NetworkStatus
 import io.github.pioterbee.prometh.core.NearbyPeer
 import io.github.pioterbee.prometh.core.PromethCore
 import io.github.pioterbee.prometh.core.Route
+import io.github.pioterbee.prometh.core.setLanguage
 import java.io.File
 
 /** Adres używany, dopóki usługa Tor nie poda własnego adresu `.onion`. */
@@ -48,6 +49,8 @@ class PromethApp : Application() {
         super.onCreate()
         instance = this
         CrashLog.install(this)
+        // Komunikaty systemowe w rozmowach w języku telefonu (TS-10).
+        setLanguage(currentLanguageTag())
         main.postDelayed({ CrashLog.startupSurvived(this) }, 60_000)
         Notifications.createChannels(this)
         // Odszyfrowane podglądy plików z poprzedniego uruchomienia — usuwamy.
@@ -55,6 +58,14 @@ class PromethApp : Application() {
         openCore()
         // Stałe połączenie albo okresowe (tryb oszczędzania baterii, US-4.4).
         PowerMode.init(this)
+    }
+
+    /** Zmiana języka telefonu (albo języka aplikacji w Androidzie 13+). */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        setLanguage(currentLanguageTag())
+        Notifications.createChannels(this)
+        AppState.changed()
     }
 
     private fun openCore() {
@@ -245,7 +256,7 @@ class PromethApp : Application() {
                     this,
                     event.contactId,
                     contact.displayName,
-                    "${contact.name} przeniósł(a) Prometh na nowy telefon. Połączenie zostało odnowione.",
+                    tr(R.string.notif_changed_device, contact.name),
                 )
             }
             is Event.GroupMessageReceived -> {
@@ -270,8 +281,8 @@ class PromethApp : Application() {
                 Notifications.message(
                     this,
                     event.contactId,
-                    "Prośba o kontakt",
-                    "${contact.name} chce dodać Cię do kontaktów",
+                    tr(R.string.contact_request),
+                    tr(R.string.notif_contact_request, contact.name),
                 )
             }
             else -> Unit

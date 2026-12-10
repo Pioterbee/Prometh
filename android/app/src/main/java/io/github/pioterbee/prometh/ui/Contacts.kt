@@ -1,5 +1,7 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -71,10 +73,10 @@ fun ContactsScreen(nav: Navigator) {
                 },
                 actions = {
                     IconButton(onClick = { nav.push(Screen.Search) }) {
-                        Icon(Icons.Default.Search, contentDescription = "Szukaj")
+                        Icon(Icons.Default.Search, contentDescription = tr(R.string.search))
                     }
                     IconButton(onClick = { nav.push(Screen.Settings) }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Ustawienia")
+                        Icon(Icons.Default.Settings, contentDescription = tr(R.string.settings))
                     }
                 },
             )
@@ -83,13 +85,13 @@ fun ContactsScreen(nav: Navigator) {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (contacts.any { it.state == ContactState.ACTIVE }) {
                     SmallFloatingActionButton(onClick = { nav.push(Screen.NewGroup) }) {
-                        Text("Nowa grupa", Modifier.padding(horizontal = 12.dp))
+                        Text(tr(R.string.new_group), Modifier.padding(horizontal = 12.dp))
                     }
                 }
                 ExtendedFloatingActionButton(
                     onClick = { nav.push(Screen.AddContact) },
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("Dodaj kontakt") },
+                    text = { Text(tr(R.string.add_contact)) },
                 )
             }
         },
@@ -97,7 +99,7 @@ fun ContactsScreen(nav: Navigator) {
         if (contacts.isEmpty() && groups.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Nie masz jeszcze kontaktów.\nDodaj pierwszą osobę kodem QR albo linkiem.",
+                    tr(R.string.no_contacts),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyLarge,
                 )
@@ -107,8 +109,7 @@ fun ContactsScreen(nav: Navigator) {
                 if (needsBackup) {
                     item {
                         Text(
-                            "Nie masz aktualnej kopii zapasowej. Bez niej utrata telefonu oznacza utratę " +
-                                "rozmów. Dotknij, aby ją zrobić.",
+                            tr(R.string.no_backup_warning),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.fillMaxWidth()
@@ -119,12 +120,12 @@ fun ContactsScreen(nav: Navigator) {
                     }
                 }
                 if (groups.isNotEmpty()) {
-                    item { SectionLabel("Grupy") }
+                    item { SectionLabel(tr(R.string.groups)) }
                     items(groups, key = { "g" + it.id }) { g ->
                         GroupRow(g, revision) { nav.push(Screen.GroupChat(g.id)) }
                         HorizontalDivider()
                     }
-                    if (contacts.isNotEmpty()) item { SectionLabel("Kontakty") }
+                    if (contacts.isNotEmpty()) item { SectionLabel(tr(R.string.contacts)) }
                 }
                 items(contacts, key = { it.id }) { c ->
                     ContactRow(c, revision) { nav.push(Screen.Chat(c.id)) }
@@ -146,15 +147,15 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
         }.getOrDefault(0)
     }
     val subtitle = when (c.state) {
-        ContactState.PENDING_APPROVAL -> "Prośba o kontakt — dotknij, aby odpowiedzieć"
-        ContactState.AWAITING_ACCEPTANCE -> "Czeka na połączenie z kontaktem"
-        ContactState.BLOCKED -> "Zablokowany"
-        ContactState.GROUP_ONLY -> "Członek grupy"
+        ContactState.PENDING_APPROVAL -> tr(R.string.contact_request_tap)
+        ContactState.AWAITING_ACCEPTANCE -> tr(R.string.waiting_connection)
+        ContactState.BLOCKED -> tr(R.string.blocked)
+        ContactState.GROUP_ONLY -> tr(R.string.group_member)
         ContactState.ACTIVE -> when {
-            c.renewingSession -> "Odnawianie szyfrowania…"
+            c.renewingSession -> tr(R.string.renewing)
             else -> last?.let {
-                (if (it.outgoing) "Ty: " else "") + (it.attachment?.let { a -> "📎 ${a.name}" } ?: it.text)
-            } ?: "Brak wiadomości"
+                (if (it.outgoing) tr(R.string.you_prefix) else "") + (it.attachment?.let { a -> "📎 ${a.name}" } ?: it.text)
+            } ?: tr(R.string.no_messages)
         }
     }
 
@@ -176,7 +177,7 @@ private fun ContactRow(c: Contact, revision: Int, onClick: () -> Unit) {
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         Icons.Default.CheckCircle,
-                        contentDescription = "Zweryfikowany",
+                        contentDescription = tr(R.string.verified),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp),
                     )

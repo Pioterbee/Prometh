@@ -24,14 +24,14 @@ object Notifications {
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_CONNECTION, "Połączenie", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Stałe powiadomienie, dzięki któremu Prometh odbiera wiadomości w tle"
+            NotificationChannel(CHANNEL_CONNECTION, tr(R.string.channel_connection), NotificationManager.IMPORTANCE_MIN).apply {
+                description = tr(R.string.channel_connection_desc)
                 setShowBadge(false)
             },
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_MESSAGES, "Wiadomości", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Nowe wiadomości i prośby o kontakt"
+            NotificationChannel(CHANNEL_MESSAGES, tr(R.string.channel_messages), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = tr(R.string.channel_messages_desc)
             },
         )
     }

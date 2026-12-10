@@ -1,5 +1,7 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,14 +73,14 @@ fun SearchScreen(nav: Navigator) {
                     TextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("Szukaj w rozmowach") },
+                        placeholder = { Text(tr(R.string.search_chats)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -86,7 +88,7 @@ fun SearchScreen(nav: Navigator) {
     ) { padding ->
         if (query.isNotBlank() && hits.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding).padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("Nic nie znaleziono", textAlign = TextAlign.Center)
+                Text(tr(R.string.nothing_found), textAlign = TextAlign.Center)
             }
             return@Scaffold
         }
@@ -106,8 +108,8 @@ fun SearchScreen(nav: Navigator) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             h.groupId?.let { g ->
-                                (groupNames[g] ?: "Grupa") + " · " + (if (h.outgoing) "Ty" else senderName(h.contactId))
-                            } ?: ((if (h.outgoing) "Ty → " else "") + (names[h.contactId] ?: "?")),
+                                (groupNames[g] ?: tr(R.string.group)) + " · " + (if (h.outgoing) tr(R.string.you) else senderName(h.contactId))
+                            } ?: ((if (h.outgoing) tr(R.string.you_to) else "") + (names[h.contactId] ?: "?")),
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
                         )
