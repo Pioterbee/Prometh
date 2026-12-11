@@ -1,5 +1,10 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
+import io.github.pioterbee.prometh.trq
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -88,10 +93,10 @@ fun GroupRow(g: Group, revision: Int, onClick: () -> Unit) {
         runCatching { core.groupMessages(g.id).lastOrNull() }.getOrNull()
     }
     val subtitle = when {
-        g.left -> "Nie należysz już do tej grupy"
-        last == null -> "${g.memberCount} osób"
+        g.left -> tr(R.string.not_in_group)
+        last == null -> trq(R.plurals.members_count, g.memberCount.toInt(), g.memberCount.toInt())
         last.system -> last.text
-        last.outgoing -> "Ty: ${last.text}"
+        last.outgoing -> tr(R.string.you_prefix_text, last.text)
         else -> "${senderName(last.contactId)}: ${last.text}"
     }
     Row(
@@ -154,7 +159,7 @@ fun GroupAvatar(name: String, size: Int = 44) {
 
 /** Nazwa nadawcy wiadomości grupowej — także członka, którego nie mam w kontaktach. */
 fun senderName(contactId: Long): String =
-    if (contactId == 0L) "Ty" else runCatching { core.contact(contactId).displayName }.getOrDefault("?")
+    if (contactId == 0L) tr(R.string.you) else runCatching { core.contact(contactId).displayName }.getOrDefault("?")
 
 // ----------------------------------------------------------------------
 // Wybór osób (nowa grupa, dodawanie członków)
@@ -169,7 +174,7 @@ private fun PeoplePicker(
 ) {
     if (candidates.isEmpty()) {
         Text(
-            "Brak kontaktów do wybrania. Do grupy można dodać tylko osoby, które są już Twoimi kontaktami.",
+            tr(R.string.no_contacts_to_pick),
             style = MaterialTheme.typography.bodyMedium,
             modifier = modifier.padding(16.dp),
         )
@@ -194,7 +199,7 @@ private fun PeoplePicker(
                 if (c.verified) {
                     Icon(
                         Icons.Default.CheckCircle,
-                        contentDescription = "Zweryfikowany",
+                        contentDescription = tr(R.string.verified),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp),
                     )
@@ -219,10 +224,10 @@ fun NewGroupScreen(nav: Navigator) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Nowa grupa") },
+                title = { Text(tr(R.string.new_group)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -239,7 +244,7 @@ fun NewGroupScreen(nav: Navigator) {
                                 .onFailure { error = it.userMessage() }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Utwórz grupę (${selected.size + 1} os.)") }
+                    ) { Text(tr(R.string.create_group_count, trq(R.plurals.members_count, selected.size + 1, selected.size + 1))) }
                 }
             }
         },
@@ -248,19 +253,18 @@ fun NewGroupScreen(nav: Navigator) {
             OutlinedTextField(
                 value = name,
                 onValueChange = { if (it.length <= 40) name = it; error = null },
-                label = { Text("Nazwa grupy") },
+                label = { Text(tr(R.string.group_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
             )
             Text(
-                "Każda wiadomość jest szyfrowana osobno dla każdej osoby. Osoby, które się nie znają, " +
-                    "otrzymają od Ciebie swoje klucze, żeby mogły pisać do siebie bezpośrednio.",
+                tr(R.string.group_info),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             Text(
-                "Wybierz osoby",
+                tr(R.string.choose_people),
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
             )
@@ -324,14 +328,14 @@ fun GroupChatScreen(nav: Navigator, groupId: String, focus: String? = null) {
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { nav.push(Screen.GroupInfo(groupId)) },
+                        modifier = Modifier.clickable(onClickLabel = tr(R.string.group_info_title)) { nav.push(Screen.GroupInfo(groupId)) },
                     ) {
                         GroupAvatar(group.name, size = 36)
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(group.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                if (group.left) "Nie należysz już do tej grupy" else "${group.memberCount} osób",
+                                if (group.left) tr(R.string.not_in_group) else trq(R.plurals.members_count, group.memberCount.toInt(), group.memberCount.toInt()),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -340,12 +344,12 @@ fun GroupChatScreen(nav: Navigator, groupId: String, focus: String? = null) {
                 },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
                 actions = {
                     IconButton(onClick = { nav.push(Screen.GroupInfo(groupId)) }) {
-                        Icon(Icons.Default.Info, contentDescription = "Informacje o grupie")
+                        Icon(Icons.Default.Info, contentDescription = tr(R.string.group_info_title))
                     }
                 },
             )
@@ -361,14 +365,14 @@ fun GroupChatScreen(nav: Navigator, groupId: String, focus: String? = null) {
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        if (r.outgoing) "Odpowiedź na Twoją wiadomość" else "Odpowiedź: ${nameOf(r.contactId)}",
+                                        if (r.outgoing) tr(R.string.reply_to_you) else tr(R.string.reply_to_name, nameOf(r.contactId)),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Text(r.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = { replyTo = null }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Anuluj odpowiedź")
+                                    Icon(Icons.Default.Close, contentDescription = tr(R.string.cancel_reply))
                                 }
                             }
                         }
@@ -384,7 +388,7 @@ fun GroupChatScreen(nav: Navigator, groupId: String, focus: String? = null) {
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = { draft = it; error = null },
-                                placeholder = { Text("Wiadomość do grupy") },
+                                placeholder = { Text(tr(R.string.group_message_hint)) },
                                 maxLines = 5,
                                 modifier = Modifier.weight(1f),
                             )
@@ -399,7 +403,7 @@ fun GroupChatScreen(nav: Navigator, groupId: String, focus: String? = null) {
                                         .onFailure { error = it.userMessage() }
                                 },
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Wyślij")
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = tr(R.string.send))
                             }
                         }
                     }
@@ -432,7 +436,7 @@ fun GroupChatScreen(nav: Navigator, groupId: String, focus: String? = null) {
                     m = m,
                     sender = if (showName) nameOf(m.contactId) else null,
                     quotedText = quoted?.value?.let { q ->
-                        (if (q.outgoing) "Ty" else nameOf(q.contactId)) + ": " + q.text
+                        (if (q.outgoing) tr(R.string.you) else nameOf(q.contactId)) + ": " + q.text
                     },
                     highlighted = m.id == highlighted,
                     canReply = !group.left,
@@ -492,6 +496,7 @@ private fun GroupBubble(
                             }
                         },
                         onLongClick = { menu = true },
+                        onLongClickLabel = tr(R.string.a11y_message_options),
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
@@ -522,11 +527,19 @@ private fun GroupBubble(
                         val total = m.recipients?.toInt() ?: 0
                         Text(
                             when {
-                                m.status == MessageStatus.FAILED -> "nie wysłano — dotknij, aby ponowić"
+                                m.status == MessageStatus.FAILED -> tr(R.string.not_sent_retry)
                                 total == 0 -> "✓"
                                 delivered == 0 -> "🕓"
                                 // „dostarczono do 2 z 3” (US-8.3)
                                 else -> "✓ $delivered/$total"
+                            },
+                            modifier = Modifier.semantics {
+                                contentDescription = when {
+                                    m.status == MessageStatus.FAILED -> tr(R.string.not_sent_retry)
+                                    total == 0 -> tr(R.string.status_delivered)
+                                    delivered == 0 -> tr(R.string.status_pending)
+                                    else -> tr(R.string.a11y_delivered_count, delivered, total)
+                                }
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (m.status == MessageStatus.FAILED) MaterialTheme.colorScheme.error
@@ -538,26 +551,26 @@ private fun GroupBubble(
 
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (canReply) {
-                    DropdownMenuItem(text = { Text("Odpowiedz") }, onClick = { menu = false; onReply() })
+                    DropdownMenuItem(text = { Text(tr(R.string.reply)) }, onClick = { menu = false; onReply() })
                 }
-                DropdownMenuItem(text = { Text("Kopiuj tekst") }, onClick = {
+                DropdownMenuItem(text = { Text(tr(R.string.copy_text)) }, onClick = {
                     menu = false
                     context.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
                 })
                 if (mine) {
-                    DropdownMenuItem(text = { Text("Do kogo dotarła") }, onClick = {
+                    DropdownMenuItem(text = { Text(tr(R.string.delivered_to)) }, onClick = {
                         menu = false
                         showDeliveries = true
                     })
                 }
                 if (!mine) {
-                    DropdownMenuItem(text = { Text("Szczegóły") }, onClick = {
+                    DropdownMenuItem(text = { Text(tr(R.string.details)) }, onClick = {
                         menu = false
                         details = true
                     })
                 }
-                DropdownMenuItem(text = { Text("Usuń u mnie") }, onClick = {
+                DropdownMenuItem(text = { Text(tr(R.string.delete_for_me)) }, onClick = {
                     menu = false
                     mutate { core.deleteMessage(m.id) }.onFailure { onError(it.userMessage()) }
                 })
@@ -572,16 +585,16 @@ private fun GroupBubble(
         }
         AlertDialog(
             onDismissRequest = { showDeliveries = false },
-            title = { Text("Dostarczenie") },
+            title = { Text(tr(R.string.delivery)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (list.isEmpty()) Text("Nikogo poza Tobą nie było w grupie.")
+                    if (list.isEmpty()) Text(tr(R.string.nobody_else))
                     list.forEach { d ->
                         Text((if (d.delivered) "✓ " else "🕓 ") + d.name)
                     }
                     if (list.any { !it.delivered }) {
                         Text(
-                            "🕓 = jeszcze nie dotarła; wyślemy, gdy ta osoba będzie online.",
+                            tr(R.string.delivery_legend),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -617,10 +630,10 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Grupa") },
+                title = { Text(tr(R.string.group)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -634,9 +647,10 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
                         Text(group.name, style = MaterialTheme.typography.titleLarge)
                         Text(
                             when {
-                                group.left -> "Nie należysz już do tej grupy"
-                                group.iAmAdmin -> "${group.memberCount} osób · jesteś administratorem"
-                                else -> "${group.memberCount} osób"
+                                group.left -> tr(R.string.not_in_group)
+                                group.iAmAdmin -> trq(R.plurals.members_count, group.memberCount.toInt(), group.memberCount.toInt()) +
+                                    tr(R.string.you_are_admin_suffix)
+                                else -> trq(R.plurals.members_count, group.memberCount.toInt(), group.memberCount.toInt())
                             },
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -652,7 +666,7 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
                         OutlinedTextField(
                             value = name,
                             onValueChange = { if (it.length <= 40) name = it },
-                            label = { Text("Nazwa grupy") },
+                            label = { Text(tr(R.string.group_name)) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -662,13 +676,13 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
                                 mutate { core.renameGroup(groupId, name.trim(), now()) }
                                     .onFailure { error = it.userMessage() }
                             },
-                        ) { Text("Zapisz") }
+                        ) { Text(tr(R.string.save)) }
                     }
                 }
             }
             item {
                 Text(
-                    "Członkowie",
+                    tr(R.string.members),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp),
                 )
@@ -679,7 +693,7 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
                     ) {
                         Avatar(core.profile().name, size = 36)
                         Spacer(Modifier.width(12.dp))
-                        Text("Ty" + if (group.iAmAdmin) " · administrator" else "")
+                        Text(tr(R.string.you) + if (group.iAmAdmin) tr(R.string.admin_suffix) else "")
                     }
                 }
             }
@@ -706,23 +720,22 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (admin) {
                         OutlinedButton(onClick = { adding = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Dodaj osoby")
+                            Text(tr(R.string.add_people))
                         }
                     }
                     Text(
-                        "Osoby oznaczone „tylko w grupie” nie są Twoimi kontaktami — przedstawił je " +
-                            "administrator. Dotknij osoby, żeby porównać numer bezpieczeństwa.",
+                        tr(R.string.members_info),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     HorizontalDivider()
                     if (!group.left) {
                         OutlinedButton(onClick = { confirmLeave = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Opuść grupę", color = MaterialTheme.colorScheme.error)
+                            Text(tr(R.string.leave_group), color = MaterialTheme.colorScheme.error)
                         }
                     }
                     OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Usuń grupę z telefonu", color = MaterialTheme.colorScheme.error)
+                        Text(tr(R.string.delete_group), color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -740,40 +753,39 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
         val limit = maxGroupMembers().toInt() - group.memberCount.toInt()
         AlertDialog(
             onDismissRequest = { adding = false },
-            title = { Text("Dodaj osoby") },
+            title = { Text(tr(R.string.add_people)) },
             text = { PeoplePicker(candidates, selected, limit, Modifier.heightIn(max = 400.dp)) },
             confirmButton = {
                 TextButton(enabled = selected.isNotEmpty(), onClick = {
                     adding = false
                     mutate { core.addGroupMembers(groupId, selected.toList(), now()) }
                         .onFailure { error = it.userMessage() }
-                }) { Text("Dodaj") }
+                }) { Text(tr(R.string.add)) }
             },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text("Anuluj") } },
+            dismissButton = { TextButton(onClick = { adding = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
-            title = { Text("Opuścić „${group.name}”?") },
-            text = { Text("Pozostali członkowie zobaczą, że wychodzisz. Historia zostanie na tym telefonie.") },
+            title = { Text(tr(R.string.leave_group_q, group.name)) },
+            text = { Text(tr(R.string.leave_group_info)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmLeave = false
                     mutate { core.leaveGroup(groupId, now()) }.onFailure { error = it.userMessage() }
-                }) { Text("Opuść") }
+                }) { Text(tr(R.string.leave)) }
             },
-            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Anuluj") } },
+            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Usunąć „${group.name}”?") },
+            title = { Text(tr(R.string.delete_group_q, group.name)) },
             text = {
                 Text(
-                    (if (group.left) "" else "Najpierw opuścisz grupę. ") +
-                        "Cała historia tej grupy zniknie z tego telefonu.",
+                    tr(if (group.left) R.string.delete_group_history else R.string.delete_group_info),
                 )
             },
             confirmButton = {
@@ -782,9 +794,9 @@ fun GroupInfoScreen(nav: Navigator, groupId: String) {
                     mutate { core.deleteGroup(groupId, now()) }
                         .onSuccess { nav.stack.removeAll { it is Screen.GroupChat || it is Screen.GroupInfo } }
                         .onFailure { error = it.userMessage() }
-                }) { Text("Usuń") }
+                }) { Text(tr(R.string.delete)) }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Anuluj") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr(R.string.cancel)) } },
         )
     }
 }
@@ -811,7 +823,7 @@ private fun MemberRow(
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         Icons.Default.CheckCircle,
-                        contentDescription = "Zweryfikowany",
+                        contentDescription = tr(R.string.verified),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(14.dp),
                     )
@@ -820,10 +832,10 @@ private fun MemberRow(
             Text(
                 listOfNotNull(
                     "administrator".takeIf { m.admin },
-                    "tylko w grupie".takeIf { !m.isContact },
-                    "łączenie…".takeIf { !m.connected },
+                    tr(R.string.group_only).takeIf { !m.isContact },
+                    tr(R.string.connecting).takeIf { !m.connected },
                     nearbyLabel(m.contactId),
-                ).joinToString(" · ").ifEmpty { "członek" },
+                ).joinToString(" · ").ifEmpty { tr(R.string.member) },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -831,15 +843,15 @@ private fun MemberRow(
         if (canManage) {
             Box {
                 IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Opcje: ${m.name}")
+                    Icon(Icons.Default.MoreVert, contentDescription = tr(R.string.member_options, m.name))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
-                        text = { Text(if (m.admin) "Odbierz uprawnienia administratora" else "Uczyń administratorem") },
+                        text = { Text(if (m.admin) tr(R.string.revoke_admin) else tr(R.string.make_admin)) },
                         onClick = { menu = false; onToggleAdmin() },
                     )
                     DropdownMenuItem(
-                        text = { Text("Usuń z grupy", color = MaterialTheme.colorScheme.error) },
+                        text = { Text(tr(R.string.remove_from_group), color = MaterialTheme.colorScheme.error) },
                         onClick = { menu = false; onRemove() },
                     )
                 }

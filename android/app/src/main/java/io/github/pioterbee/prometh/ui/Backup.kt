@@ -1,5 +1,7 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -82,9 +84,9 @@ fun BackupScreen(nav: Navigator) {
                 password = ""
                 repeat = ""
                 AppState.changed()
-                "Kopia zapisana. Przechowuj plik i hasło osobno — bez hasła kopii nie da się odczytać."
+                tr(R.string.backup_saved)
             } else {
-                "Nie udało się zapisać pliku: ${r.exceptionOrNull()?.message}"
+                tr(R.string.save_file_failed, r.exceptionOrNull()?.message ?: "")
             }
         }
     }
@@ -92,10 +94,10 @@ fun BackupScreen(nav: Navigator) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Kopia zapasowa") },
+                title = { Text(tr(R.string.backup)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -106,19 +108,17 @@ fun BackupScreen(nav: Navigator) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                "Twoje rozmowy są tylko na tym telefonie. Kopia zapasowa to jeden plik zaszyfrowany " +
-                    "Twoim hasłem — możesz go trzymać na karcie, komputerze albo w chmurze. " +
-                    "Zawiera tożsamość, kontakty, historię i adres w sieci Tor.",
+                tr(R.string.backup_info),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                "Ostatnia kopia: " + (lastBackup?.let { formatDate(it) } ?: "nigdy"),
+                tr(R.string.last_backup) + (lastBackup?.let { formatDate(it) } ?: tr(R.string.never)),
                 style = MaterialTheme.typography.titleSmall,
             )
-            PasswordField(password, { password = it; message = null }, "Hasło kopii (min. $minChars znaków)")
-            PasswordField(repeat, { repeat = it; message = null }, "Powtórz hasło")
+            PasswordField(password, { password = it; message = null }, tr(R.string.backup_password_min, minChars))
+            PasswordField(repeat, { repeat = it; message = null }, tr(R.string.repeat_password))
             if (repeat.isNotEmpty() && repeat != password) {
-                Text("Hasła się różnią", color = MaterialTheme.colorScheme.error)
+                Text(tr(R.string.passwords_differ), color = MaterialTheme.colorScheme.error)
             }
             Button(
                 enabled = valid && !busy,
@@ -139,11 +139,10 @@ fun BackupScreen(nav: Navigator) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (busy) "Szyfrowanie…" else "Utwórz kopię i zapisz plik") }
+            ) { Text(if (busy) tr(R.string.encrypting) else tr(R.string.create_backup)) }
             message?.let { Text(it) }
             Text(
-                "Uwaga: przywrócenie kopii na nowym telefonie przenosi tam Twoje konto. " +
-                    "Stary telefon trzeba potem wyczyścić (Ustawienia → Usuń wszystkie dane).",
+                tr(R.string.backup_move_warning),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -173,16 +172,15 @@ fun RestoreScreen(onCancel: () -> Unit) {
             Modifier.safeDrawingPadding().padding(32.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("Przywróć z kopii", style = MaterialTheme.typography.headlineMedium)
+            Text(tr(R.string.restore_backup), style = MaterialTheme.typography.headlineMedium)
             Text(
-                "Wybierz plik kopii zapasowej Prometh i podaj hasło. Odzyskasz tożsamość, kontakty, " +
-                    "historię i adres w sieci Tor. Kontakty zostaną powiadomione o nowym telefonie.",
+                tr(R.string.restore_info),
                 style = MaterialTheme.typography.bodyMedium,
             )
             OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (file == null) "Wybierz plik kopii" else "Wybrano plik ✓")
+                Text(if (file == null) tr(R.string.choose_backup_file) else tr(R.string.file_chosen))
             }
-            PasswordField(password, { password = it; error = null }, "Hasło kopii")
+            PasswordField(password, { password = it; error = null }, tr(R.string.backup_password))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
                 enabled = file != null && password.isNotEmpty() && !busy,
@@ -201,9 +199,9 @@ fun RestoreScreen(onCancel: () -> Unit) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (busy) "Przywracanie… (to może potrwać kilka sekund)" else "Przywróć") }
+            ) { Text(if (busy) tr(R.string.restoring) else tr(R.string.restore)) }
             OutlinedButton(onClick = onCancel, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Wróć — załóż nowe konto")
+                Text(tr(R.string.back_new_account))
             }
         }
     }
@@ -223,6 +221,7 @@ fun PasswordField(value: String, onChange: (String) -> Unit, label: String) {
 }
 
 private fun formatDate(ms: Long): String =
-    SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("pl", "PL")).format(Date(ms))
+    SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "d MMMM yyyy HH:mm"), Locale.getDefault())
+        .format(Date(ms))
 
 private fun fileDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())

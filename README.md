@@ -11,6 +11,14 @@ Komunikator peer-to-peer bez serwera pośredniczącego. Wiadomości są szyfrowa
 - **Szyfrowanie end-to-end** — protokół Olm (Double Ratchet) z biblioteki [vodozemac](https://github.com/matrix-org/vodozemac).
 - **Historia tylko na telefonie** — zaszyfrowana baza SQLCipher, klucz chroniony przez Android Keystore / iOS Keychain.
 - **Łatwe dodawanie kontaktów** — kod QR przy spotkaniu albo jednorazowy link zaproszenia, weryfikacja numerem bezpieczeństwa.
+- **Po polsku i po angielsku** — język telefonu (w Androidzie 13+ także osobno dla aplikacji: Ustawienia → Aplikacje → Prometh → Język); obsługa czytnika ekranu TalkBack.
+
+## Tłumaczenia
+
+Teksty interfejsu są w `android/app/src/main/res/values/strings.xml` (angielski, domyślny)
+i `values-pl/strings.xml` (polski). Nowy język to nowy katalog `values-xx/` z tymi samymi
+nazwami tekstów oraz wpis w `res/xml/locales_config.xml`. Komunikaty systemowe w rozmowach
+(„Ania dodaje: Bartek”) tłumaczy rdzeń — `core/src/notice.rs`.
 
 ## Struktura
 

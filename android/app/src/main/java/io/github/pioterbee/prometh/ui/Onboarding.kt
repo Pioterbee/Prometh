@@ -1,5 +1,7 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,24 +41,20 @@ private data class Page(val title: String, val body: String)
 
 private val pages = listOf(
     Page(
-        "Bez serwera",
-        "Prometh łączy telefony bezpośrednio. Nie ma żadnego serwera, który przechowuje " +
-            "Twoje wiadomości albo wie, z kim rozmawiasz.",
+        tr(R.string.onb_no_server),
+        tr(R.string.onb_no_server_text),
     ),
     Page(
-        "Szyfrowanie end-to-end",
-        "Każda wiadomość jest szyfrowana na Twoim telefonie i odszyfrowywana dopiero " +
-            "na telefonie odbiorcy. Nikt po drodze jej nie przeczyta.",
+        tr(R.string.onb_e2e),
+        tr(R.string.onb_e2e_text),
     ),
     Page(
-        "Kontakty przez kod QR lub link",
-        "Nie potrzebujesz numeru telefonu ani e-maila. Znajomego dodajesz, skanując jego kod QR " +
-            "albo wysyłając mu jednorazowy link.",
+        tr(R.string.onb_contacts),
+        tr(R.string.onb_contacts_text),
     ),
     Page(
-        "Historia tylko na Twoim telefonie",
-        "Rozmowy są zapisane wyłącznie na tym urządzeniu, w zaszyfrowanej bazie. " +
-            "Jeśli zgubisz telefon bez kopii zapasowej, historii nie da się odzyskać.",
+        tr(R.string.onb_history),
+        tr(R.string.onb_history_text),
     ),
 )
 
@@ -71,7 +69,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onFinish) { Text("Pomiń") }
+                TextButton(onClick = onFinish) { Text(tr(R.string.skip)) }
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -101,7 +99,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 onClick = { if (index < pages.lastIndex) index++ else onFinish() },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (index < pages.lastIndex) "Dalej" else "Zaczynamy")
+                Text(if (index < pages.lastIndex) tr(R.string.next) else tr(R.string.get_started))
             }
         }
     }
@@ -120,18 +118,17 @@ fun ProfileSetupScreen(onRestore: () -> Unit) {
             Modifier.safeDrawingPadding().padding(32.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("Jak masz na imię?", style = MaterialTheme.typography.headlineMedium)
+            Text(tr(R.string.your_name_q), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Tę nazwę zobaczą tylko osoby, które dodasz do kontaktów. " +
-                    "Nie podajesz numeru telefonu ani e-maila.",
+                tr(R.string.your_name_info),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(24.dp))
             OutlinedTextField(
                 value = name,
                 onValueChange = { if (it.length <= 40) name = it },
-                label = { Text("Nazwa") },
+                label = { Text(tr(R.string.name)) },
                 singleLine = true,
                 supportingText = { Text(error ?: "${trimmed.length}/40") },
                 isError = error != null,
@@ -149,10 +146,10 @@ fun ProfileSetupScreen(onRestore: () -> Unit) {
                         .onFailure { error = it.userMessage() }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Dalej") }
+            ) { Text(tr(R.string.next)) }
             Spacer(Modifier.height(24.dp))
             TextButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
-                Text("Mam kopię zapasową — przywróć konto")
+                Text(tr(R.string.have_backup))
             }
         }
     }

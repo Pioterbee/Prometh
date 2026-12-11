@@ -86,7 +86,8 @@ fn disappearing_messages_vanish_on_both_phones_after_reading() {
     assert_eq!(bartek.core.contact(ania_id).unwrap().disappear_secs, 300);
     let sys = bartek.core.messages(ania_id).unwrap();
     assert!(
-        sys.iter().any(|m| m.system && m.text.contains("5 minut")),
+        sys.iter().any(|m| m.system
+            && prometh_core::render_notice(&m.text, prometh_core::Lang::Pl).contains("5 minut")),
         "{sys:?}"
     );
 

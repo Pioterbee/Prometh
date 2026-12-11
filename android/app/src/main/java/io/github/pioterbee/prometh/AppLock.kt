@@ -50,7 +50,7 @@ class AppLock(private val store: Store, private val clock: () -> Long = System::
 
     /** Ustawia (albo zmienia) PIN. */
     fun setPin(pin: String) {
-        require(isValidPin(pin)) { "PIN musi mieć od $MIN_PIN do $MAX_PIN cyfr" }
+        require(isValidPin(pin)) { tr(R.string.pin_length_error, MIN_PIN, MAX_PIN) }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         store.edit {
             putString(K_SALT, salt.toHex())

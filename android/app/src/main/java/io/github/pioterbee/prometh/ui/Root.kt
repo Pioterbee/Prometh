@@ -1,5 +1,7 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -164,16 +166,14 @@ private fun InviteLinkDialog(link: String, nav: Navigator, onDone: () -> Unit) {
     val p = preview.getOrNull()
     AlertDialog(
         onDismissRequest = onDone,
-        title = { Text(if (p != null) "Dodać ${p.name}?" else "Nieprawidłowe zaproszenie") },
+        title = { Text(if (p != null) tr(R.string.add_contact_q, p.name) else tr(R.string.invalid_invite)) },
         text = {
             Text(
                 error ?: when {
                     p == null -> preview.exceptionOrNull()?.userMessage() ?: ""
                     p.kind == InviteKind.LINK ->
-                        "${p.name} zobaczy Twoją prośbę i musi ją zaakceptować. " +
-                            "Po dodaniu porównajcie numer bezpieczeństwa, żeby mieć pewność, " +
-                            "że nikt się nie podszywa."
-                    else -> "Kontakt zostanie dodany."
+                        tr(R.string.add_contact_link_info, p.name)
+                    else -> tr(R.string.contact_will_be_added)
                 },
             )
         },
@@ -186,13 +186,13 @@ private fun InviteLinkDialog(link: String, nav: Navigator, onDone: () -> Unit) {
                             nav.push(Screen.Chat(id))
                         }
                         .onFailure { error = it.userMessage() }
-                }) { Text("Dodaj") }
+                }) { Text(tr(R.string.add)) }
             } else {
                 TextButton(onClick = onDone) { Text("OK") }
             }
         },
         dismissButton = {
-            if (p != null && error == null) TextButton(onClick = onDone) { Text("Anuluj") }
+            if (p != null && error == null) TextButton(onClick = onDone) { Text(tr(R.string.cancel)) }
         },
     )
 }
@@ -205,11 +205,9 @@ private fun StartupErrorScreen(t: Throwable) {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Nie udało się uruchomić Prometh", style = MaterialTheme.typography.titleLarge)
+            Text(tr(R.string.start_failed), style = MaterialTheme.typography.titleLarge)
             Text(
-                "Bazy rozmów nie da się odczytać na tym urządzeniu. " +
-                    "Może to się zdarzyć po przywróceniu telefonu z kopii albo zmianie blokady ekranu.\n\n" +
-                    "Szczegóły: ${t.userMessage()}",
+                tr(R.string.start_failed_text, t.userMessage()),
                 modifier = Modifier.padding(top = 16.dp),
             )
         }
@@ -222,12 +220,11 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Prometh zamknął się z powodu błędu") },
+        title = { Text(tr(R.string.crashed_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Raport jest tylko na tym telefonie i nie zawiera treści wiadomości. " +
-                        "Skopiuj go i przekaż osobie, która rozwija aplikację.",
+                    tr(R.string.crash_info),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
@@ -242,11 +239,11 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 context.getSystemService(android.content.ClipboardManager::class.java)
-                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Prometh — raport awarii", report))
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText(tr(R.string.crash_report_label), report))
                 onDismiss()
-            }) { Text("Kopiuj i zamknij") }
+            }) { Text(tr(R.string.copy_and_close)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Zamknij") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr(R.string.close)) } },
     )
 }
 

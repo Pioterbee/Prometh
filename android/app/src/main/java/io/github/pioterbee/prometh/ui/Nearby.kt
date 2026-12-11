@@ -1,5 +1,9 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,10 +59,10 @@ import kotlinx.coroutines.delay
 
 /** Nazwa drogi do wyświetlenia (US-5.3). */
 fun routeName(r: Route?): String = when (r) {
-    Route.TOR -> "Tor (internet)"
+    Route.TOR -> tr(R.string.route_tor)
     Route.BLUETOOTH -> "Bluetooth"
-    Route.WIFI -> "Wi-Fi (bez internetu)"
-    null -> "nieznana"
+    Route.WIFI -> tr(R.string.route_wifi)
+    null -> tr(R.string.route_unknown)
 }
 
 /** Krótki dopisek przy wiadomości, gdy poszła bez internetu. */
@@ -70,37 +74,37 @@ fun routeBadge(r: Route?): String = when (r) {
 
 /** „w pobliżu · Bluetooth” dla kontaktu połączonego bezpośrednio. */
 fun nearbyLabel(contactId: Long): String? =
-    AppState.nearby[contactId]?.let { if (it == Route.BLUETOOTH) "w pobliżu · Bluetooth" else "w pobliżu · Wi-Fi" }
+    AppState.nearby[contactId]?.let { if (it == Route.BLUETOOTH) tr(R.string.nearby_bt) else tr(R.string.nearby_wifi) }
 
 /** Szczegóły wiadomości: czasy, status i droga (US-5.3). */
 @Composable
 fun MessageDetailsDialog(m: Message, onDismiss: () -> Unit) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Szczegóły wiadomości") },
+        title = { Text(tr(R.string.message_details)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text((if (m.outgoing) "Wysłana: " else "Nadana: ") + formatTime(m.sentAt))
-                m.receivedAt?.let { Text("Odebrana: " + formatTime(it)) }
+                Text((if (m.outgoing) tr(R.string.sent_at) else tr(R.string.sent_by_sender)) + formatTime(m.sentAt))
+                m.receivedAt?.let { Text(tr(R.string.received_at) + formatTime(it)) }
                 if (m.outgoing) {
                     Text(
-                        "Status: " + when (m.status) {
-                            MessageStatus.PENDING -> "czeka na wysłanie"
-                            MessageStatus.DELIVERED -> "dostarczona"
-                            MessageStatus.READ -> "przeczytana"
-                            MessageStatus.FAILED -> "nie wysłano"
+                        tr(R.string.status) + when (m.status) {
+                            MessageStatus.PENDING -> tr(R.string.status_pending)
+                            MessageStatus.DELIVERED -> tr(R.string.status_delivered)
+                            MessageStatus.READ -> tr(R.string.status_read)
+                            MessageStatus.FAILED -> tr(R.string.status_failed)
                         },
                     )
                 }
                 Text(
-                    "Droga: " + if (m.outgoing && m.status == MessageStatus.PENDING && m.route == null) {
-                        "jeszcze nie wysłana"
+                    tr(R.string.route) + if (m.outgoing && m.status == MessageStatus.PENDING && m.route == null) {
+                        tr(R.string.not_sent_yet)
                     } else {
                         routeName(m.route ?: Route.TOR.takeIf { m.status != MessageStatus.PENDING })
                     },
                 )
                 Text(
-                    "Szyfrowanie jest takie samo na każdej drodze.",
+                    tr(R.string.same_encryption),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -122,33 +126,36 @@ fun NearbySettings() {
         LocalTransport.restart(context)
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val toggle: (Boolean) -> Unit = { on ->
+        enabled = on
+        Prefs.setNearbyEnabled(context, on)
+        if (on) LocalTransport.start(context) else LocalTransport.stop()
+    }
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = enabled, role = Role.Switch, onValueChange = toggle),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
-            Text("Łączność w pobliżu", style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.nearby_title), style = MaterialTheme.typography.titleMedium)
             Text(
-                "Bez internetu wiadomości idą bezpośrednio do kontaktów obok — przez Bluetooth " +
-                    "albo wspólną sieć Wi-Fi (także hotspot). Działa przy otwartej aplikacji.",
+                tr(R.string.nearby_info),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Switch(checked = enabled, onCheckedChange = { on ->
-            enabled = on
-            Prefs.setNearbyEnabled(context, on)
-            if (on) LocalTransport.start(context) else LocalTransport.stop()
-        })
+        Switch(checked = enabled, onCheckedChange = null)
     }
     if (enabled) {
         Text(
-            "Wi-Fi: " + "włączone",
+            "Wi-Fi: " + tr(R.string.wifi_on),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             "Bluetooth: " + when (bt) {
-                LocalTransport.BluetoothState.READY -> "włączony"
-                LocalTransport.BluetoothState.NEEDS_PERMISSION -> "potrzebna zgoda"
-                LocalTransport.BluetoothState.OFF -> "wyłączony w telefonie"
-                LocalTransport.BluetoothState.UNSUPPORTED -> "niedostępny (wymaga Androida 10 i Bluetooth LE)"
+                LocalTransport.BluetoothState.READY -> tr(R.string.bt_on)
+                LocalTransport.BluetoothState.NEEDS_PERMISSION -> tr(R.string.bt_needs_permission)
+                LocalTransport.BluetoothState.OFF -> tr(R.string.bt_off)
+                LocalTransport.BluetoothState.UNSUPPORTED -> tr(R.string.bt_unsupported)
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -157,14 +164,14 @@ fun NearbySettings() {
             LocalTransport.BluetoothState.NEEDS_PERMISSION -> OutlinedButton(
                 onClick = { ask.launch(LocalTransport.bluetoothPermissions()) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Zezwól na Bluetooth") }
+            ) { Text(tr(R.string.allow_bluetooth)) }
             LocalTransport.BluetoothState.OFF -> OutlinedButton(
                 onClick = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
                     refresh++
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Włącz Bluetooth") }
+            ) { Text(tr(R.string.enable_bluetooth)) }
             else -> Unit
         }
     }
@@ -218,10 +225,10 @@ fun NearbyAddScreen(nav: Navigator) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Osoby w pobliżu") },
+                title = { Text(tr(R.string.people_nearby)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -231,22 +238,21 @@ fun NearbyAddScreen(nav: Navigator) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Jesteś widoczny dla osób obok, które też otworzyły ten ekran — jeszcze " +
-                        "${left / 60_000}:${"%02d".format((left / 1000) % 60)}.",
+                    tr(R.string.nearby_visible, left / 60_000, "%02d".format((left / 1000) % 60)),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "Druga osoba musi potwierdzić dodanie. Potem porównajcie numer bezpieczeństwa.",
+                    tr(R.string.nearby_confirm_info),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (bt == LocalTransport.BluetoothState.NEEDS_PERMISSION) {
                     OutlinedButton(onClick = { ask.launch(LocalTransport.bluetoothPermissions()) }) {
-                        Text("Zezwól na Bluetooth")
+                        Text(tr(R.string.allow_bluetooth))
                     }
                 } else if (bt != LocalTransport.BluetoothState.READY) {
                     Text(
-                        "Bluetooth jest niedostępny — szukam tylko w tej samej sieci Wi-Fi.",
+                        tr(R.string.bt_unavailable_wifi_only),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -255,7 +261,7 @@ fun NearbyAddScreen(nav: Navigator) {
             HorizontalDivider()
             if (people.isEmpty()) {
                 Text(
-                    "Szukam…",
+                    tr(R.string.searching),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(32.dp),
                 )
@@ -273,7 +279,7 @@ fun NearbyAddScreen(nav: Navigator) {
                             mutate { core.acceptInvite(card, now()) }
                                 .onSuccess { id -> nav.replace(Screen.ContactInfo(id)) }
                                 .onFailure { error = it.userMessage() }
-                        }) { Text("Dodaj") }
+                        }) { Text(tr(R.string.add)) }
                     }
                     HorizontalDivider()
                 }

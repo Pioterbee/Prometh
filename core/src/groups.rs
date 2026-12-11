@@ -30,6 +30,7 @@ use vodozemac::{Curve25519PublicKey, Ed25519PublicKey};
 use crate::error::{Error, Result};
 use crate::frame::Frame;
 use crate::messenger::{random_bytes, validate_name, Prometh};
+use crate::notice::Notice;
 use crate::protocol::{Body, Envelope, GroupMemberWire, MessageId};
 use crate::types::*;
 
@@ -443,7 +444,10 @@ pub(crate) fn receive_update(
         system_message(
             tx,
             &group_id,
-            &format!("{sender_name} usuwa cię z grupy"),
+            &Notice::RemovedYou {
+                by: sender_name.clone(),
+            }
+            .encode(),
             false,
             now,
         )?;
@@ -472,7 +476,10 @@ pub(crate) fn receive_update(
         system_message(
             tx,
             &group_id,
-            &format!("{sender_name} dodaje cię do grupy"),
+            &Notice::AddedYou {
+                by: sender_name.clone(),
+            }
+            .encode(),
             false,
             now,
         )?;
@@ -481,7 +488,11 @@ pub(crate) fn receive_update(
             system_message(
                 tx,
                 &group_id,
-                &format!("{sender_name} zmienia nazwę grupy na „{name}”"),
+                &Notice::Renamed {
+                    by: Some(sender_name.clone()),
+                    name: name.clone(),
+                }
+                .encode(),
                 false,
                 now,
             )?;
@@ -501,7 +512,11 @@ pub(crate) fn receive_update(
             system_message(
                 tx,
                 &group_id,
-                &format!("{sender_name} dodaje: {}", added.join(", ")),
+                &Notice::Added {
+                    by: Some(sender_name.clone()),
+                    names: added.join(", "),
+                }
+                .encode(),
                 false,
                 now,
             )?;
@@ -511,7 +526,11 @@ pub(crate) fn receive_update(
             system_message(
                 tx,
                 &group_id,
-                &format!("{sender_name} usuwa: {}", removed.join(", ")),
+                &Notice::Removed {
+                    by: Some(sender_name.clone()),
+                    names: removed.join(", "),
+                }
+                .encode(),
                 false,
                 now,
             )?;
@@ -600,7 +619,13 @@ pub(crate) fn receive_leave(
         return Ok(Event::Duplicate);
     }
     let name = display_name(tx, sender)?;
-    system_message(tx, &group_id, &format!("{name} opuszcza grupę"), false, now)?;
+    system_message(
+        tx,
+        &group_id,
+        &Notice::MemberLeft { name: name.clone() }.encode(),
+        false,
+        now,
+    )?;
     ensure_admin(tx, me, &group_id)?;
     Ok(Event::GroupChanged { group_id })
 }
@@ -774,7 +799,7 @@ impl Prometh {
                     params![&group_id[..], id],
                 )?;
             }
-            system_message(tx, &group_id, "Tworzysz grupę", true, now)
+            system_message(tx, &group_id, &Notice::GroupCreated.encode(), true, now)
         });
         if let Err(e) = result {
             self.connection()
@@ -824,7 +849,11 @@ impl Prometh {
             system_message(
                 tx,
                 &group,
-                &format!("Dodajesz: {}", names.join(", ")),
+                &Notice::Added {
+                    by: None,
+                    names: names.join(", "),
+                }
+                .encode(),
                 true,
                 now,
             )
@@ -848,7 +877,17 @@ impl Prometh {
                 "DELETE FROM group_members WHERE group_id = ?1 AND contact_id = ?2",
                 params![&group[..], contact_id],
             )?;
-            system_message(tx, &group, &format!("Usuwasz: {name}"), true, now)
+            system_message(
+                tx,
+                &group,
+                &Notice::Removed {
+                    by: None,
+                    names: name.clone(),
+                }
+                .encode(),
+                true,
+                now,
+            )
         })
     }
 
@@ -870,11 +909,11 @@ impl Prometh {
                 "UPDATE group_members SET admin = ?1 WHERE group_id = ?2 AND contact_id = ?3",
                 params![admin, &group[..], contact_id],
             )?;
-            let text = if admin {
-                format!("{name} jest teraz administratorem")
-            } else {
-                format!("{name} nie jest już administratorem")
-            };
+            let text = Notice::Admin {
+                name: name.clone(),
+                granted: admin,
+            }
+            .encode();
             system_message(tx, &group, &text, true, now)
         })
     }
@@ -891,7 +930,11 @@ impl Prometh {
             system_message(
                 tx,
                 &group,
-                &format!("Zmieniasz nazwę grupy na „{name}”"),
+                &Notice::Renamed {
+                    by: None,
+                    name: name.clone(),
+                }
+                .encode(),
                 true,
                 now,
             )
@@ -926,7 +969,7 @@ impl Prometh {
             "DELETE FROM outbox WHERE message_id IN (SELECT id FROM messages WHERE group_id = ?1)",
             params![&group_id[..]],
         )?;
-        system_message(&tx, group_id, "Opuszczasz grupę", true, now)?;
+        system_message(&tx, group_id, &Notice::YouLeft.encode(), true, now)?;
         tx.commit()?;
         Ok(())
     }

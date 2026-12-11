@@ -1,5 +1,11 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import android.app.Activity
 import android.app.KeyguardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,10 +69,10 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Ustawienia") },
+                title = { Text(tr(R.string.settings)) },
                 navigationIcon = {
                     IconButton(onClick = { nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wstecz")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(R.string.back))
                     }
                 },
             )
@@ -78,48 +84,62 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
         ) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Twój profil", style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.your_profile), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                     Text(profile.name, style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        "Klucz tożsamości: ${profile.ed25519.take(16)}…",
+                        tr(R.string.identity_key, profile.ed25519.take(16)),
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(
+                    value = receipts,
+                    role = Role.Switch,
+                    onValueChange = { on -> mutate { core.setReadReceipts(on) } },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Potwierdzenia przeczytania", style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.read_receipts), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Wyłączone: nie wysyłasz ich i nie widzisz cudzych.",
+                        tr(R.string.read_receipts_info),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Switch(checked = receipts, onCheckedChange = { on -> mutate { core.setReadReceipts(on) } })
+                Switch(checked = receipts, onCheckedChange = null)
             }
 
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(
+                    value = AppState.secureScreen,
+                    role = Role.Switch,
+                    onValueChange = { on ->
+                        Prefs.setSecureScreen(context, on)
+                        AppState.secureScreen = on
+                    },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Ochrona ekranu", style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.screen_security), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Blokuje zrzuty i nagrywanie ekranu, ukrywa podgląd w ostatnich aplikacjach.",
+                        tr(R.string.screen_security_info),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Switch(checked = AppState.secureScreen, onCheckedChange = { on ->
-                    Prefs.setSecureScreen(context, on)
-                    AppState.secureScreen = on
-                })
+                Switch(checked = AppState.secureScreen, onCheckedChange = null)
             }
 
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Połączenie", style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.connection), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                     Text(networkLabel(AppState.net), style = MaterialTheme.typography.bodyMedium)
                     val onion = profile.onion.takeIf { it != PENDING_ONION && it.isNotEmpty() }
                     Text(
-                        if (onion != null) "Twój adres w sieci Tor:\n$onion" else "Adres w sieci Tor jeszcze niegotowy",
+                        if (onion != null) tr(R.string.your_onion, onion) else tr(R.string.onion_not_ready),
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -132,15 +152,15 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
                         val r = net.reachable
                         if (checked != null && r != null) {
                             Text(
-                                if (r) "Adres osiągalny (sprawdzono ${formatTime(checked)})"
-                                else "Adres nie odpowiadał (${formatTime(checked)}) — w razie potrzeby zostanie opublikowany ponownie",
+                                if (r) tr(R.string.onion_reachable, formatTime(checked))
+                                else tr(R.string.onion_unreachable, formatTime(checked)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (r) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                             )
                         }
                     }
                     AppState.netError?.let {
-                        Text("Błąd sieci: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Text(tr(R.string.network_error, it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -162,17 +182,17 @@ fun SettingsScreen(nav: Navigator, onShowOnboarding: () -> Unit) {
             }
 
             OutlinedButton(onClick = { nav.push(Screen.Backup) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Kopia zapasowa")
+                Text(tr(R.string.backup))
             }
 
             OutlinedButton(onClick = onShowOnboarding, modifier = Modifier.fillMaxWidth()) {
-                Text("Pokaż wprowadzenie")
+                Text(tr(R.string.show_intro))
             }
 
             WipeSection()
 
             Text(
-                "Prometh $version · wolne oprogramowanie na licencji GNU GPL v3",
+                tr(R.string.about, version),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -205,16 +225,15 @@ private fun WipeSection() {
         onClick = { step = 1 },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
-    ) { Text(if (busy) "Usuwanie…" else "Usuń wszystkie dane", color = MaterialTheme.colorScheme.error) }
+    ) { Text(if (busy) tr(R.string.deleting) else tr(R.string.delete_all_data), color = MaterialTheme.colorScheme.error) }
 
     if (step == 1) {
         AlertDialog(
             onDismissRequest = { step = 0 },
-            title = { Text("Usunąć wszystko?") },
+            title = { Text(tr(R.string.delete_all_q)) },
             text = {
                 Text(
-                    "Z telefonu znikną: Twoja tożsamość, kontakty, wszystkie rozmowy i adres w sieci Tor. " +
-                        "Bez kopii zapasowej nie da się ich odzyskać. Kontakty nie dostaną żadnej informacji.",
+                    tr(R.string.delete_all_info),
                 )
             },
             confirmButton = {
@@ -224,36 +243,36 @@ private fun WipeSection() {
                     @Suppress("DEPRECATION")
                     val intent = if (keyguard?.isDeviceSecure == true) {
                         keyguard.createConfirmDeviceCredentialIntent(
-                            "Usuń wszystkie dane Prometh",
-                            "Potwierdź blokadą ekranu",
+                            tr(R.string.delete_all_prometh),
+                            tr(R.string.confirm_screen_lock),
                         )
                     } else {
                         null
                     }
                     if (intent != null) confirmCredential.launch(intent) else step = 2
-                }) { Text("Usuń", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr(R.string.delete), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { step = 0 }) { Text("Anuluj") } },
+            dismissButton = { TextButton(onClick = { step = 0 }) { Text(tr(R.string.cancel)) } },
         )
     }
     if (step == 2) {
         // Telefon bez blokady ekranu — potwierdzenie słowem.
         AlertDialog(
             onDismissRequest = { step = 0 },
-            title = { Text("Potwierdź usunięcie") },
+            title = { Text(tr(R.string.confirm_delete)) },
             text = {
                 Column {
-                    Text("Wpisz USUŃ, aby potwierdzić.")
+                    Text(tr(R.string.type_to_confirm, tr(R.string.confirm_word)))
                     OutlinedTextField(value = typed, onValueChange = { typed = it }, singleLine = true)
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = typed.trim().uppercase() == "USUŃ",
+                    enabled = typed.trim().uppercase() == tr(R.string.confirm_word).uppercase(),
                     onClick = { step = 0; wipe() },
-                ) { Text("Usuń wszystko", color = MaterialTheme.colorScheme.error) }
+                ) { Text(tr(R.string.delete_everything), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { step = 0 }) { Text("Anuluj") } },
+            dismissButton = { TextButton(onClick = { step = 0 }) { Text(tr(R.string.cancel)) } },
         )
     }
 }

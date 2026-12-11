@@ -28,7 +28,7 @@ object Attachments {
     private const val JPEG_QUALITY = 85
     private const val AUTHORITY_SUFFIX = ".pliki"
 
-    class TooLarge : Exception("Plik jest większy niż 100 MB")
+    class TooLarge : Exception(tr(R.string.file_too_large))
 
     data class Prepared(val file: File, val name: String, val mime: String)
 
@@ -126,7 +126,7 @@ object Attachments {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
-            context.startActivity(Intent.createChooser(intent, "Otwórz plik").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(Intent.createChooser(intent, tr(R.string.open_file)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (_: ActivityNotFoundException) {
             false

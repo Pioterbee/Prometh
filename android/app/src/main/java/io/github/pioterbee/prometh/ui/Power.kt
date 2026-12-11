@@ -1,5 +1,10 @@
 package io.github.pioterbee.prometh.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.selection.toggleable
+import io.github.pioterbee.prometh.R
+import io.github.pioterbee.prometh.tr
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,34 +45,37 @@ fun PowerSettings() {
         PowerMode.apply(context)
     }
 
-    Text("Tryb pracy", style = MaterialTheme.typography.titleMedium)
+    Text(tr(R.string.power_mode), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
     ModeRow(
         selected = !saver,
-        title = "Stałe połączenie",
-        text = PowerMode.delayText(false) + " Większe zużycie baterii.",
+        title = tr(R.string.always_connected),
+        text = PowerMode.delayText(false) + tr(R.string.more_battery),
     ) { choose(false) }
     ModeRow(
         selected = saver,
-        title = "Oszczędzanie baterii",
+        title = tr(R.string.battery_saver),
         text = PowerMode.delayText(true),
     ) { choose(true) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "Oszczędzaj automatycznie, gdy telefon jest w trybie oszczędzania energii",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        Switch(checked = follow, onCheckedChange = { on ->
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = follow, role = Role.Switch, onValueChange = { on ->
             follow = on
             Prefs.setFollowSystemSaver(context, on)
             PowerMode.apply(context)
-        })
+        }),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            tr(R.string.follow_system_saver),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = follow, onCheckedChange = null)
     }
     Text(
-        "Teraz: " + when {
-            active && !saver -> "oszczędzanie baterii (włączył je system)"
-            active -> "oszczędzanie baterii"
-            else -> "stałe połączenie"
+        tr(R.string.now) + when {
+            active && !saver -> tr(R.string.saver_by_system)
+            active -> tr(R.string.saver_lower)
+            else -> tr(R.string.always_connected_lower)
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

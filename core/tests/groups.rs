@@ -318,7 +318,7 @@ fn admin_manages_members_and_name() {
         .unwrap()
         .into_iter()
         .filter(|m| m.system)
-        .map(|m| m.text)
+        .map(|m| prometh_core::render_notice(&m.text, prometh_core::Lang::Pl))
         .collect();
     assert_eq!(
         system,
@@ -396,7 +396,14 @@ fn last_admin_leaves_and_someone_takes_over() {
         assert_eq!(members[0].admin, !only_group(net.p(i)).i_am_admin);
         assert!(group_texts(net.p(i), &g).is_empty());
         let system = net.p(i).group_messages(&g).unwrap();
-        assert_eq!(system.last().unwrap().text, "Ania opuszcza grupę");
+        assert_eq!(
+            prometh_core::render_notice(&system.last().unwrap().text, prometh_core::Lang::Pl),
+            "Ania opuszcza grupę"
+        );
+        assert_eq!(
+            prometh_core::render_notice(&system.last().unwrap().text, prometh_core::Lang::En),
+            "Ania left the group"
+        );
     }
 
     // Nowy administrator może zmieniać grupę, a rozmowa trwa.
