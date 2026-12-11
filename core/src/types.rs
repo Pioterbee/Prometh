@@ -40,7 +40,7 @@ pub const DISAPPEARING_OPTIONS: [u32; 4] = [300, 3600, 86_400, 604_800];
 pub type GroupId = [u8; 16];
 
 /// Największa grupa w v1 — razem ze mną (US-8.1).
-pub const MAX_GROUP_MEMBERS: usize = 50;
+pub const MAX_GROUP_MEMBERS: usize = 500;
 
 /// Po tylu ms bez odpowiedzi prośba o odnowienie sesji jest wysyłana ponownie.
 pub const RENEWAL_RETRY_MS: i64 = 2 * 60 * 1000;

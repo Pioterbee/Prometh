@@ -47,7 +47,7 @@
     <string name="err_admin_only">Only an admin can change the group</string>
     <string name="err_active_contacts_only">Only active contacts can be added to a group</string>
     <string name="err_pick_someone">Choose at least one person</string>
-    <string name="err_group_full">A group can have at most 50 people</string>
+    <string name="err_group_full">A group can have at most 500 people</string>
     <string name="err_not_member">This person is not in the group</string>
     <string name="err_password_short">The password must have at least 12 characters</string>
     <string name="err_account_exists">There is already a Prometh account here</string>

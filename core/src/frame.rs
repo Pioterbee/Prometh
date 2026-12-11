@@ -8,7 +8,7 @@
 //! "PM" | wersja u8 | typ u8 | klucz curve25519 nadawcy [32] | dł. ładunku u32 | ładunek | zera
 //! ```
 //!
-//! Typ: 0 = Olm pre-key, 1 = Olm zwykła, 0x10 = kontrolna.
+//! Typ: 0 = Olm pre-key, 1 = Olm zwykła, 0x10 = kontrolna, 0x20 = grupowa Megolm.
 //!
 //! Klucz nadawcy jest jawny w ramce, żeby odbiorca wiedział, której sesji
 //! użyć (i mógł odrzucić zablokowany kontakt bez odszyfrowywania). Przez Tor
@@ -23,6 +23,8 @@ const MAGIC: &[u8; 2] = b"PM";
 const VERSION: u8 = 1;
 const HEADER_LEN: usize = 2 + 1 + 1 + 32 + 4;
 const CONTROL_TYPE: u8 = 0x10;
+/// Wiadomość grupowa zaszyfrowana kluczem nadawcy (Megolm, US-8.4).
+const MEGOLM_TYPE: u8 = 0x20;
 
 /// Dozwolone rozmiary ramek w bajtach.
 pub const FRAME_SIZES: [usize; 3] = [1024, 4096, 16384];
@@ -37,6 +39,8 @@ pub enum Payload {
     Olm(OlmMessage),
     /// Podpisana wiadomość kontrolna (zakodowane [`crate::protocol::Control`]).
     Control(Vec<u8>),
+    /// Identyfikator grupy [16] i wiadomość Megolm — ta sama dla wszystkich członków.
+    Megolm(Vec<u8>),
 }
 
 /// Zdekodowana ramka.
@@ -65,6 +69,7 @@ impl Frame {
                 )
             }
             Payload::Control(c) => (CONTROL_TYPE, c.clone()),
+            Payload::Megolm(m) => (MEGOLM_TYPE, m.clone()),
         };
         if payload.len() > MAX_PAYLOAD {
             return Err(Error::InvalidFrame("ładunek za duży"));
@@ -110,6 +115,8 @@ impl Frame {
         }
         let payload = if message_type == CONTROL_TYPE {
             Payload::Control(payload.to_vec())
+        } else if message_type == MEGOLM_TYPE {
+            Payload::Megolm(payload.to_vec())
         } else {
             Payload::Olm(
                 OlmMessage::from_parts(message_type as usize, payload)

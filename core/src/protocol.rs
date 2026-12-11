@@ -98,6 +98,17 @@ pub enum Body {
     Mailbox { onion: String },
     /// Mój klucz mesh i czy przekazuję cudze wiadomości (US-5.4).
     MeshKey { key: [u8; 32], relay: bool },
+    /// Część stanu dużej grupy (lista członków nie mieści się w jednej ramce, US-8.4).
+    GroupUpdatePart {
+        group_id: [u8; 16],
+        version: u64,
+        name: String,
+        part: u16,
+        parts: u16,
+        members: Vec<GroupMemberWire>,
+    },
+    /// Klucz mojej sesji Megolm w dużej grupie (US-8.4).
+    GroupSenderKey { group_id: [u8; 16], key: Vec<u8> },
 }
 
 /// Członek grupy w wiadomości od administratora: klucze i adres pozwalają

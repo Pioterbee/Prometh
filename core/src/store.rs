@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -340,6 +340,42 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<()> {
              );
              CREATE TABLE mesh_seen (id BLOB PRIMARY KEY, seen_at INTEGER NOT NULL);
              PRAGMA user_version = 8;
+             COMMIT;",
+        )?;
+    }
+    if version < 9 && target >= 9 {
+        // v9: duże grupy (US-8.4). Części stanu grupy w drodze, moja sesja
+        // Megolm w grupie, komu już dałem jej klucz, sesje Megolm członków.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE group_update_parts (
+                 group_id BLOB NOT NULL,
+                 sender INTEGER NOT NULL,
+                 version INTEGER NOT NULL,
+                 part INTEGER NOT NULL,
+                 parts INTEGER NOT NULL,
+                 name TEXT NOT NULL,
+                 members BLOB NOT NULL,
+                 PRIMARY KEY (group_id, sender, version, part)
+             );
+             CREATE TABLE group_outbound (
+                 group_id BLOB PRIMARY KEY,
+                 pickle TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 messages INTEGER NOT NULL
+             );
+             CREATE TABLE group_key_shared (
+                 group_id BLOB NOT NULL,
+                 contact_id INTEGER NOT NULL,
+                 PRIMARY KEY (group_id, contact_id)
+             );
+             CREATE TABLE group_inbound (
+                 group_id BLOB NOT NULL,
+                 contact_id INTEGER NOT NULL,
+                 pickle TEXT NOT NULL,
+                 PRIMARY KEY (group_id, contact_id)
+             );
+             PRAGMA user_version = 9;
              COMMIT;",
         )?;
     }

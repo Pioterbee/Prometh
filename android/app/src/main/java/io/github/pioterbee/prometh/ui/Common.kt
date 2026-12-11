@@ -107,7 +107,7 @@ private val coreReasons: Map<String, Int> = mapOf(
     "tylko administrator może zmieniać grupę" to R.string.err_admin_only,
     "do grupy można dodać tylko aktywne kontakty" to R.string.err_active_contacts_only,
     "wybierz co najmniej jedną osobę" to R.string.err_pick_someone,
-    "grupa może mieć najwyżej 50 osób" to R.string.err_group_full,
+    "grupa może mieć najwyżej 500 osób" to R.string.err_group_full,
     "tej osoby nie ma w grupie" to R.string.err_not_member,
     "hasło musi mieć co najmniej 12 znaków" to R.string.err_password_short,
     "w tym miejscu jest już konto Prometh" to R.string.err_account_exists,
