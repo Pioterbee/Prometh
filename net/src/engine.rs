@@ -58,6 +58,9 @@ pub struct NetStatus {
     pub reachable: Option<bool>,
     /// Kiedy sprawdzono (ms od epoki).
     pub checked_at: Option<i64>,
+    /// Ostatnie pobranie z mojej skrzynki offline: kiedy i czy się udało (US-9.3).
+    pub mailbox_checked_at: Option<i64>,
+    pub mailbox_ok: Option<bool>,
 }
 
 impl NetStatus {
@@ -69,6 +72,8 @@ impl NetStatus {
             detail: String::new(),
             reachable: None,
             checked_at: None,
+            mailbox_checked_at: None,
+            mailbox_ok: None,
         }
     }
 }
@@ -88,7 +93,13 @@ pub trait Listener: Send + Sync + 'static {
     fn on_nearby(&self, _peers: Vec<NearbyPeer>) {}
     /// Nie udało się wysłać ramek pod adres (diagnostyka; domyślnie nic).
     fn on_send_failure(&self, _onion: &str, _error: &str) {}
+    /// Zmieniła się zawartość skrzynki offline (na urządzeniu-skrzynce)
+    /// albo zakończyło się pobieranie z mojej skrzynki (US-9.1–9.3).
+    fn on_mailbox(&self) {}
 }
+
+/// Ile ramek skrzynka wydaje w jednej porcji.
+const FETCH_BATCH: u32 = 64;
 
 /// Czas bieżący w ms od epoki.
 pub fn now_ms() -> i64 {
@@ -235,14 +246,50 @@ impl Engine {
         *self.visible_card.lock().unwrap_or_else(|p| p.into_inner()) = card;
     }
 
-    /// Obsługuje połączenie przychodzące: odbiera ramki i potwierdza każdą.
+    /// Obsługuje połączenie przychodzące: zwykłe ramki od kontaktów albo —
+    /// na urządzeniu w trybie skrzynki — zostawianie, pobieranie i parowanie.
     pub async fn handle_incoming<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         mut s: S,
     ) -> io::Result<()> {
-        timeout(self.io_timeout, wire::read_magic(&mut s))
+        let kind = timeout(self.io_timeout, wire::read_kind(&mut s))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        match kind {
+            wire::Kind::Frames => self.receive_frames(s).await,
+            wire::Kind::Deposit => self.mailbox_accept_deposit(s).await,
+            wire::Kind::Fetch => self.mailbox_serve_fetch(s).await,
+            wire::Kind::Pair => self.mailbox_serve_pair(s).await,
+        }
+    }
+
+    /// Przetwarza ramkę od kontaktu; `false` — chwilowy problem (odbiorca ponowi).
+    fn process_frame(&self, frame: &[u8], route: Route) -> bool {
+        let result = self.core().receive_frame_via(frame, route, now_ms());
+        match result {
+            Ok(event) => {
+                if let Some(contact_id) = event_contact(&event) {
+                    // Kontakt właśnie do nas napisał — jest online, wysyłamy mu kolejkę.
+                    let _ = self.core().contact_online(contact_id, now_ms());
+                    self.request_flush();
+                }
+                if !matches!(event, Event::Duplicate) {
+                    self.listener.on_event(event);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    async fn read_timed<T>(&self, f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+        timeout(self.io_timeout, f)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    }
+
+    /// Ramki od kontaktu — każda potwierdzana po przetworzeniu.
+    async fn receive_frames<S: AsyncRead + AsyncWrite + Unpin>(&self, mut s: S) -> io::Result<()> {
         loop {
             let frame = match timeout(self.io_timeout, wire::read_frame(&mut s)).await {
                 Ok(Ok(Some(f))) => f,
@@ -250,24 +297,241 @@ impl Engine {
                 Ok(Err(e)) => return Err(e),
                 Err(_) => return Err(io::ErrorKind::TimedOut.into()),
             };
-            let result = self.core().receive_frame_via(&frame, Route::Tor, now_ms());
-            match result {
-                Ok(event) => {
-                    wire::write_ack(&mut s, true).await?;
-                    if let Some(contact_id) = event_contact(&event) {
-                        // Kontakt właśnie do nas napisał — jest online, wysyłamy mu kolejkę.
-                        let _ = self.core().contact_online(contact_id, now_ms());
-                        self.request_flush();
-                    }
-                    if !matches!(event, Event::Duplicate) {
-                        self.listener.on_event(event);
-                    }
-                }
-                Err(_) => wire::write_ack(&mut s, false).await?,
-            }
+            let ok = self.process_frame(&frame, Route::Tor);
+            wire::write_ack(&mut s, ok).await?;
         }
         let _ = s.shutdown().await;
         Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Skrzynka offline (US-9.1–9.3) — strona skrzynki
+    // ------------------------------------------------------------------
+
+    /// Nadawca zostawia ramki dla właściciela skrzynki.
+    async fn mailbox_accept_deposit<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut s: S,
+    ) -> io::Result<()> {
+        let mut stored = 0;
+        loop {
+            let Some(frame) = self.read_timed(wire::read_frame(&mut s)).await? else {
+                break;
+            };
+            let ok = self.core().mailbox_store(&frame, now_ms()).unwrap_or(false);
+            stored += ok as usize;
+            wire::write_ack(&mut s, ok).await?;
+        }
+        if stored > 0 {
+            self.listener.on_mailbox();
+        }
+        let _ = s.shutdown().await;
+        Ok(())
+    }
+
+    /// Właściciel pobiera ramki: podpisuje wyzwanie, potem porcje ramek,
+    /// z których każda potwierdzona znika ze skrzynki.
+    async fn mailbox_serve_fetch<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut s: S,
+    ) -> io::Result<()> {
+        let challenge = self
+            .core()
+            .mailbox_challenge()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        wire::write_fixed(&mut s, &challenge).await?;
+        let ed: [u8; 32] = self.read_timed(wire::read_fixed(&mut s)).await?;
+        let sig: [u8; 64] = self.read_timed(wire::read_fixed(&mut s)).await?;
+        let owner = self
+            .core()
+            .mailbox_verify_owner(&challenge, &ed, &sig)
+            .unwrap_or(false);
+        wire::write_ack(&mut s, owner).await?;
+        if !owner {
+            let _ = s.shutdown().await;
+            return Ok(());
+        }
+        let mut removed = 0;
+        loop {
+            let batch = self
+                .core()
+                .mailbox_frames(now_ms(), FETCH_BATCH)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            wire::write_count(&mut s, batch.len() as u32).await?;
+            if batch.is_empty() {
+                break;
+            }
+            for (_, frame) in &batch {
+                wire::write_frame(&mut s, frame).await?;
+            }
+            let mut all_ok = true;
+            for (id, _) in &batch {
+                if self.read_timed(wire::read_ack(&mut s)).await? {
+                    let _ = self.core().mailbox_remove(*id);
+                    removed += 1;
+                } else {
+                    all_ok = false;
+                }
+            }
+            if !all_ok {
+                // Telefon nie przetworzył części ramek — zostają na następny raz.
+                wire::write_count(&mut s, 0).await?;
+                break;
+            }
+        }
+        if removed > 0 {
+            self.listener.on_mailbox();
+        }
+        let _ = s.shutdown().await;
+        Ok(())
+    }
+
+    /// Telefon właściciela paruje się kodem z ekranu skrzynki.
+    async fn mailbox_serve_pair<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut s: S,
+    ) -> io::Result<()> {
+        let secret: [u8; 32] = self.read_timed(wire::read_fixed(&mut s)).await?;
+        let ed: [u8; 32] = self.read_timed(wire::read_fixed(&mut s)).await?;
+        let sig: [u8; 64] = self.read_timed(wire::read_fixed(&mut s)).await?;
+        let ok = self
+            .core()
+            .mailbox_accept_pairing(&secret, &ed, &sig, now_ms())
+            .unwrap_or(false);
+        wire::write_ack(&mut s, ok).await?;
+        if ok {
+            self.listener.on_mailbox();
+        }
+        let _ = s.shutdown().await;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Skrzynka offline — strona telefonu
+    // ------------------------------------------------------------------
+
+    async fn connect_with_retry(
+        &self,
+        connector: &dyn Connector,
+        onion: &str,
+    ) -> io::Result<BoxStream> {
+        let mut last = io::Error::from(io::ErrorKind::TimedOut);
+        for _ in 0..2 {
+            match timeout(self.connect_timeout, connector.connect(onion)).await {
+                Ok(Ok(s)) => return Ok(s),
+                Ok(Err(e)) => last = e,
+                Err(_) => last = io::Error::from(io::ErrorKind::TimedOut),
+            }
+        }
+        Err(last)
+    }
+
+    /// Paruje telefon ze skrzynką (kod z jej ekranu). Po sukcesie kontakty
+    /// dostaną adres skrzynki przy najbliższej wysyłce.
+    pub async fn pair_mailbox(&self, connector: &dyn Connector, code: &str) -> Result<(), String> {
+        let (onion, secret) = prometh_core::parse_mailbox_code(code).map_err(|e| e.to_string())?;
+        let mut s = self
+            .connect_with_retry(connector, &onion)
+            .await
+            .map_err(|e| format!("skrzynka nieosiągalna: {e}"))?;
+        let (ed, sig) = self
+            .core()
+            .mailbox_sign(prometh_core::PURPOSE_PAIR, &secret);
+        let exchange = async {
+            wire::write_header(&mut s, wire::MAGIC_PAIR).await?;
+            wire::write_fixed(&mut s, &secret).await?;
+            wire::write_fixed(&mut s, &ed).await?;
+            wire::write_fixed(&mut s, &sig).await?;
+            self.read_timed(wire::read_ack(&mut s)).await
+        };
+        let ok = exchange.await.map_err(|e| e.to_string())?;
+        let _ = s.shutdown().await;
+        if !ok {
+            return Err("skrzynka odrzuciła kod (wygasł albo został już użyty)".into());
+        }
+        self.core()
+            .set_my_mailbox(Some(&onion))
+            .map_err(|e| e.to_string())?;
+        self.request_flush();
+        self.listener.on_mailbox();
+        Ok(())
+    }
+
+    /// Pobiera wiadomości z mojej skrzynki (US-9.3). Zwraca liczbę ramek.
+    pub async fn fetch_mailbox(&self, connector: &dyn Connector) -> io::Result<usize> {
+        let Some(onion) = self.core().my_mailbox().ok().flatten() else {
+            return Ok(0);
+        };
+        let mut s = self.connect_with_retry(connector, &onion).await?;
+        wire::write_header(&mut s, wire::MAGIC_FETCH).await?;
+        let challenge: [u8; 32] = self.read_timed(wire::read_fixed(&mut s)).await?;
+        let (ed, sig) = self
+            .core()
+            .mailbox_sign(prometh_core::PURPOSE_FETCH, &challenge);
+        wire::write_fixed(&mut s, &ed).await?;
+        wire::write_fixed(&mut s, &sig).await?;
+        if !self.read_timed(wire::read_ack(&mut s)).await? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "skrzynka nie rozpoznała właściciela",
+            ));
+        }
+        let mut received = 0;
+        loop {
+            let n = self.read_timed(wire::read_count(&mut s)).await?;
+            if n == 0 || n > FETCH_BATCH {
+                break;
+            }
+            let mut frames = Vec::with_capacity(n as usize);
+            for _ in 0..n {
+                match self.read_timed(wire::read_frame(&mut s)).await? {
+                    Some(f) => frames.push(f),
+                    None => return Err(io::ErrorKind::UnexpectedEof.into()),
+                }
+            }
+            for f in &frames {
+                let ok = self.process_frame(f, Route::Mailbox);
+                received += ok as usize;
+                wire::write_ack(&mut s, ok).await?;
+            }
+        }
+        let _ = s.shutdown().await;
+        self.listener.on_mailbox();
+        Ok(received)
+    }
+
+    /// Zostawia ramki w skrzynce odbiorcy (gdy sam odbiorca nie odpowiada).
+    async fn deposit(
+        &self,
+        connector: &dyn Connector,
+        mailbox: &str,
+        frames: &[OutgoingFrame],
+    ) -> usize {
+        let Ok(mut stream) = self.connect_with_retry(connector, mailbox).await else {
+            self.listener
+                .on_send_failure(mailbox, "skrzynka nieosiągalna");
+            return 0;
+        };
+        let mut done = 0;
+        let result = async {
+            wire::write_header(&mut stream, wire::MAGIC_DEPOSIT).await?;
+            for f in frames {
+                wire::write_frame(&mut stream, &f.bytes).await?;
+                if !self.read_timed(wire::read_ack(&mut stream)).await? {
+                    break;
+                }
+                let _ = self.core().frame_deposited(f.outbox_id, now_ms());
+                done += 1;
+            }
+            Ok::<_, io::Error>(())
+        }
+        .await;
+        if let Err(e) = result {
+            self.listener
+                .on_send_failure(mailbox, &format!("skrzynka: {e}"));
+        }
+        let _ = stream.shutdown().await;
+        done
     }
 
     /// Jedno przejście kolejki: wysyła wszystkie gotowe ramki, równolegle do różnych adresów.
@@ -323,7 +587,24 @@ impl Engine {
             }
         }
         let Some(mut stream) = stream else {
-            self.fail(&frames);
+            // Odbiorca nie odpowiada. Ramki, które już raz się nie udały, a odbiorca
+            // ma skrzynkę, zostawiamy w niej (US-9.2); resztę ponowimy później.
+            let mut deposited = HashSet::new();
+            let mut by_mailbox: BTreeMap<String, Vec<OutgoingFrame>> = BTreeMap::new();
+            for f in &frames {
+                if let Some(m) = &f.mailbox {
+                    by_mailbox.entry(m.clone()).or_default().push(f.clone());
+                }
+            }
+            for (mailbox, list) in by_mailbox {
+                let n = self.deposit(connector, &mailbox, &list).await;
+                deposited.extend(list[..n].iter().map(|f| f.outbox_id));
+            }
+            let rest: Vec<OutgoingFrame> = frames
+                .into_iter()
+                .filter(|f| !deposited.contains(&f.outbox_id))
+                .collect();
+            self.fail(&rest);
             return 0;
         };
         let (mut reader, mut writer) = tokio::io::split(&mut stream);

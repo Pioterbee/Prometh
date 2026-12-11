@@ -246,7 +246,7 @@ object LocalTransport {
                         val s = connectL2cap(c.device ?: return@runCatching, c.psm)
                         attach(s, s.inputStream, s.outputStream, Route.BLUETOOTH, mode)
                     }
-                    Route.TOR -> Unit
+                    else -> Unit // Tor i skrzynka nie są łączami lokalnymi
                 }
             }
         }

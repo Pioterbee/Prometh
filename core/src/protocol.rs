@@ -94,6 +94,8 @@ pub enum Body {
     /// „Jestem teraz w sieci” — telefon w trybie oszczędnym prosi o zaległe
     /// wiadomości, zamiast czekać na kolejne ponowienie nadawcy (US-4.4).
     Awake,
+    /// Adres mojej skrzynki offline; pusty — skrzynka odłączona (US-9.2).
+    Mailbox { onion: String },
 }
 
 /// Członek grupy w wiadomości od administratora: klucze i adres pozwalają

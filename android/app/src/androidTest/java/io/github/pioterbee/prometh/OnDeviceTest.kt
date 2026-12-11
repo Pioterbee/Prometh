@@ -345,6 +345,7 @@ class OnDeviceTest {
             override fun onEvent(event: Event) {}
             override fun onStatus(status: NetworkStatus) {}
             override fun onNearby(peers: List<io.github.pioterbee.prometh.core.NearbyPeer>) {}
+            override fun onMailbox() {}
         }
         val dir = File(context.cacheDir, "local-test").apply { deleteRecursively(); mkdirs() }
         val na = Network.start(a, File(dir, "a-state").path, File(dir, "a-cache").path, quiet)
@@ -387,6 +388,7 @@ class OnDeviceTest {
             override fun onEvent(event: Event) {}
             override fun onStatus(status: NetworkStatus) { statuses.add(status) }
             override fun onNearby(peers: List<io.github.pioterbee.prometh.core.NearbyPeer>) {}
+            override fun onMailbox() {}
         }
         val dir = File(context.cacheDir, "tor-test").apply { deleteRecursively(); mkdirs() }
         val net = Network.start(core, File(dir, "state").path, File(dir, "cache").path, listener)

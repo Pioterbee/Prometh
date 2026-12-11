@@ -30,6 +30,7 @@ mod files;
 mod frame;
 mod groups;
 mod invite;
+mod mailbox;
 mod messenger;
 mod nearby;
 mod notice;
@@ -45,6 +46,10 @@ pub use error::{Error, Result};
 pub use files::sanitize_file_name;
 pub use frame::{FRAME_SIZES, MAX_PAYLOAD};
 pub use invite::{Invite, InviteKind, INVITE_PREFIX};
+pub use mailbox::{
+    parse_mailbox_code, MailboxStats, MAILBOX_CODE_PREFIX, MAILBOX_PAIRING_TTL_MS,
+    MAILBOX_QUOTA_BYTES, MAILBOX_RETENTION_MS, PURPOSE_FETCH, PURPOSE_PAIR,
+};
 pub use messenger::Prometh;
 pub use nearby::token_for as nearby_token_for;
 pub use notice::{duration as describe_disappearing, render as render_notice, Lang, Notice};

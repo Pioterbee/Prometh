@@ -38,11 +38,16 @@ object PowerMode {
     fun systemSaver(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
 
-    fun isSaver(context: Context): Boolean = saverActive(
-        Prefs.batterySaver(context),
-        Prefs.followSystemSaver(context),
-        systemSaver(context),
-    )
+    fun isSaver(context: Context): Boolean =
+        // Skrzynka offline musi być stale osiągalna (US-9.1).
+        !isMailboxDevice() && saverActive(
+            Prefs.batterySaver(context),
+            Prefs.followSystemSaver(context),
+            systemSaver(context),
+        )
+
+    private fun isMailboxDevice(): Boolean =
+        runCatching { PromethApp.instance.core?.isMailbox() == true }.getOrDefault(false)
 
     /** Szacowane opóźnienie wiadomości w trybie (pokazywane w ustawieniach). */
     fun delayText(saver: Boolean): String = if (saver) {

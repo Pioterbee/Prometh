@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// Wersja schematu bazy — rośnie z każdą migracją (TS-6).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta (
@@ -297,6 +297,22 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<()> {
              ALTER TABLE contacts ADD COLUMN nearby_sent INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE messages ADD COLUMN route INTEGER;
              PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
+    }
+    if version < 7 && target >= 7 {
+        // v7: skrzynka offline (US-9.1–9.3). Ramki przechowywane dla właściciela
+        // (na urządzeniu-skrzynce), adresy skrzynek kontaktów i co im wysłałem.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE mailbox_frames (
+                 id INTEGER PRIMARY KEY,
+                 received_at INTEGER NOT NULL,
+                 frame BLOB NOT NULL
+             );
+             ALTER TABLE contacts ADD COLUMN mailbox TEXT;
+             ALTER TABLE contacts ADD COLUMN mailbox_sent TEXT;
+             PRAGMA user_version = 7;
              COMMIT;",
         )?;
     }

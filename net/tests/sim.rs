@@ -450,3 +450,96 @@ async fn connect_is_retried_once_within_a_send() {
     assert_eq!(bartek.engine.flush_once(&bartek.connector).await, 0);
     assert!(bartek.core().due_frames(now_ms()).unwrap().is_empty());
 }
+
+/// Skrzynka offline (US-9.1–9.3): wiadomość do wyłączonego telefonu czeka
+/// w jego skrzynce i dochodzi po włączeniu — przez prawdziwy protokół.
+#[tokio::test]
+async fn offline_recipient_gets_message_from_mailbox() {
+    let net = Arc::new(SimNet::default());
+    let ania = Node::new(&net, "Ania");
+    let marek = Node::new(&net, "Marek");
+    let skrzynka = Node::new(&net, "Skrzynka");
+    skrzynka.core().set_mailbox_mode(true).unwrap();
+    let marek_in_a = pair(&net, &marek, &ania).await;
+
+    // Parowanie kodem z ekranu skrzynki; zły kod jest odrzucany.
+    let code = skrzynka.core().mailbox_pairing_code(now_ms()).unwrap();
+    let wrong = format!("{}{}", &code[..code.len() - 64], "0".repeat(64));
+    assert!(marek
+        .engine
+        .pair_mailbox(&marek.connector, &wrong)
+        .await
+        .is_err());
+    marek
+        .engine
+        .pair_mailbox(&marek.connector, &code)
+        .await
+        .unwrap();
+    assert_eq!(
+        marek.core().my_mailbox().unwrap().as_deref(),
+        Some("skrzynka.onion")
+    );
+    settle(&marek, &ania).await;
+    assert_eq!(
+        ania.core().contact_mailbox(marek_in_a).unwrap().as_deref(),
+        Some("skrzynka.onion")
+    );
+
+    // Marek wyłącza telefon.
+    net.offline.lock().unwrap().push("marek.onion".into());
+    let id = ania
+        .core()
+        .send_text(marek_in_a, "Kup chleb", None, now_ms())
+        .unwrap();
+    ania.flush().await; // pierwsza próba — tylko wprost
+    assert_eq!(skrzynka.core().mailbox_stats().unwrap().frames, 0);
+    ania.core().contact_online(marek_in_a, now_ms()).unwrap(); // pora na ponowienie
+    ania.flush().await; // druga próba — do skrzynki
+    assert_eq!(skrzynka.core().mailbox_stats().unwrap().frames, 1);
+    assert!(ania
+        .core()
+        .due_frames(now_ms() + 3_600_000)
+        .unwrap()
+        .is_empty());
+
+    // Obcy nie pobierze ramek ze skrzynki Marka.
+    let obcy = Node::new(&net, "Obcy");
+    obcy.core().set_my_mailbox(Some("skrzynka.onion")).unwrap();
+    let denied = obcy.engine.fetch_mailbox(&obcy.connector).await;
+    assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(skrzynka.core().mailbox_stats().unwrap().frames, 1);
+
+    // Marek włącza telefon i pobiera skrzynkę.
+    net.offline.lock().unwrap().clear();
+    let got = marek.engine.fetch_mailbox(&marek.connector).await.unwrap();
+    assert_eq!(got, 1);
+    assert_eq!(skrzynka.core().mailbox_stats().unwrap().frames, 0);
+    let ania_in_m = marek.core().contacts().unwrap()[0].id;
+    let texts: Vec<String> = marek
+        .core()
+        .messages(ania_in_m)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert!(texts.contains(&"Kup chleb".to_string()));
+    assert!(marek
+        .events
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, Event::MessageReceived { .. })));
+
+    // Potwierdzenie dostarczenia wraca wprost do Ani.
+    settle(&marek, &ania).await;
+    let status = ania
+        .core()
+        .messages(marek_in_a)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap()
+        .status;
+    assert_eq!(status, MessageStatus::Delivered);
+}

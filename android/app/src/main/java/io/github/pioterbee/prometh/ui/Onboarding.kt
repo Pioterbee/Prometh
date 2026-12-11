@@ -151,6 +151,18 @@ fun ProfileSetupScreen(onRestore: () -> Unit) {
             TextButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
                 Text(tr(R.string.have_backup))
             }
+            // Drugie urządzenie (stary telefon, tablet) jako skrzynka offline (US-9.1).
+            TextButton(
+                onClick = {
+                    mutate {
+                        core.setMailboxMode(true)
+                        core.setProfile(tr(R.string.mailbox_name), core.profile().onion.ifEmpty { PENDING_ONION })
+                    }.onFailure { error = it.userMessage() }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(tr(R.string.use_as_mailbox))
+            }
         }
     }
 }

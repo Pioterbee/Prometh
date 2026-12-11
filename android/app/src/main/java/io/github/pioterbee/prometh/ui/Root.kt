@@ -104,6 +104,12 @@ fun PromethRoot(pendingInvite: String?, onInviteHandled: () -> Unit) {
         return
     }
 
+    val isMailbox = remember(revision) { runCatching { core.isMailbox() }.getOrDefault(false) }
+    if (isMailbox) {
+        MailboxDeviceScreen()
+        return
+    }
+
     val nav = remember { Navigator() }
     BackHandler(enabled = nav.stack.size > 1) { nav.back() }
 

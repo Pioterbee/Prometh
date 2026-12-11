@@ -215,6 +215,10 @@ class PromethApp : Application() {
             }
         }
 
+        override fun onMailbox() {
+            main.post { AppState.changed() }
+        }
+
         override fun onNearby(peers: List<NearbyPeer>) {
             LocalTransport.linked = peers.map { it.contactId }.toSet()
             main.post {
