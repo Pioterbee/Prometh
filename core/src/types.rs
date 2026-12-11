@@ -137,6 +137,8 @@ pub enum Route {
     Wifi,
     /// Przez skrzynkę offline odbiorcy (US-9.1–9.3).
     Mailbox,
+    /// Przez telefony innych osób (mesh, US-5.4).
+    Mesh,
 }
 
 impl Route {
@@ -146,6 +148,7 @@ impl Route {
             Route::Bluetooth => 1,
             Route::Wifi => 2,
             Route::Mailbox => 3,
+            Route::Mesh => 4,
         }
     }
 
@@ -155,6 +158,7 @@ impl Route {
             1 => Some(Route::Bluetooth),
             2 => Some(Route::Wifi),
             3 => Some(Route::Mailbox),
+            4 => Some(Route::Mesh),
             _ => None,
         }
     }

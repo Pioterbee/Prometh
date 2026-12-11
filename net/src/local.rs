@@ -26,14 +26,17 @@
 //!
 //! Po powitaniu 'C' obie strony wysyłają rekordy:
 //! `0x01 | dł. u32 | ramka` (odbiorca odpowiada `0x02 | 0x01/0x00`),
-//! `0x03` — sygnał życia co 20 s.
+//! `0x03` — sygnał życia co 20 s,
+//! `0x04 | dł. u32 | pakiet mesh` — wiadomość do przewiezienia dalej (US-5.4),
+//! bez potwierdzenia (duplikaty odrzuca rdzeń). Pakiety dostają tylko kontakty,
+//! które przysłały klucz mesh, czyli znają ten rekord.
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use prometh_core::{ContactId, ContactState, Event, OutboxId, Route};
+use prometh_core::{ContactId, ContactState, Event, MeshOutcome, OutboxId, Route, MESH_MAX_PACKET};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
@@ -47,6 +50,7 @@ const MODE_CARD: u8 = b'V';
 const REC_FRAME: u8 = 0x01;
 const REC_ACK: u8 = 0x02;
 const REC_PING: u8 = 0x03;
+const REC_MESH: u8 = 0x04;
 /// Ile ramek naraz czeka na potwierdzenie.
 const WINDOW: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -336,6 +340,27 @@ impl Engine {
                                 last_write = tokio::time::Instant::now();
                             }
                         }
+                        // Pakiety mesh do przewiezienia dalej albo właśnie do niego (US-5.4).
+                        let packets = engine
+                            .core()
+                            .mesh_outgoing(cid, now_ms())
+                            .unwrap_or_default();
+                        for (id, packet) in packets {
+                            let mut w = writer.lock().await;
+                            let r = async {
+                                w.write_all(&[REC_MESH]).await?;
+                                w.write_all(&(packet.len() as u32).to_be_bytes()).await?;
+                                w.write_all(&packet).await?;
+                                w.flush().await
+                            }
+                            .await;
+                            if r.is_err() {
+                                done.notify_one();
+                                return;
+                            }
+                            let _ = engine.core().mesh_forwarded(&id, cid);
+                            last_write = tokio::time::Instant::now();
+                        }
                     }
                     if last_write.elapsed() >= PING_EVERY {
                         let mut w = writer.lock().await;
@@ -428,6 +453,32 @@ impl Engine {
                             if !matches!(event, Event::Duplicate) {
                                 self.listener.on_event(event);
                             }
+                        }
+                    }
+                    REC_MESH => {
+                        let mut len = [0u8; 4];
+                        reader.read_exact(&mut len).await?;
+                        let len = u32::from_be_bytes(len) as usize;
+                        if len == 0 || len > MESH_MAX_PACKET {
+                            return Err(bad("zła długość pakietu mesh"));
+                        }
+                        let mut packet = vec![0u8; len];
+                        reader.read_exact(&mut packet).await?;
+                        let from = *contact.lock().unwrap_or_else(|p| p.into_inner());
+                        let Some(from) = from else { continue };
+                        let outcome = self.core().mesh_receive(&packet, from, now_ms());
+                        match outcome {
+                            Ok(MeshOutcome::Delivered(event)) => {
+                                // Odpowiedź (potwierdzenie) może pojechać tą samą drogą.
+                                self.local_flush.notify_waiters();
+                                self.request_flush();
+                                if !matches!(event, Event::Duplicate) {
+                                    self.listener.on_event(event);
+                                }
+                            }
+                            // Pakiet do przewiezienia — inne łącza mogą go wziąć od razu.
+                            Ok(MeshOutcome::Relaying) => self.local_flush.notify_waiters(),
+                            _ => {}
                         }
                     }
                     _ => return Err(bad("nieznany rekord")),

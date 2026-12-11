@@ -118,6 +118,7 @@ pub enum Route {
     Bluetooth,
     Wifi,
     Mailbox,
+    Mesh,
 }
 
 impl From<core::Route> for Route {
@@ -127,6 +128,7 @@ impl From<core::Route> for Route {
             core::Route::Bluetooth => Route::Bluetooth,
             core::Route::Wifi => Route::Wifi,
             core::Route::Mailbox => Route::Mailbox,
+            core::Route::Mesh => Route::Mesh,
         }
     }
 }
@@ -138,6 +140,7 @@ impl From<Route> for core::Route {
             Route::Bluetooth => core::Route::Bluetooth,
             Route::Wifi => core::Route::Wifi,
             Route::Mailbox => core::Route::Mailbox,
+            Route::Mesh => core::Route::Mesh,
         }
     }
 }
@@ -1116,6 +1119,27 @@ impl PromethCore {
                 bytes: f.bytes,
             })
             .collect())
+    }
+
+    // --- Mesh (US-5.4) ---
+
+    /// Czy przekazuję cudze wiadomości przez łącza w pobliżu.
+    pub fn mesh_relay(&self) -> Result<bool> {
+        Ok(self.lock().mesh_relay()?)
+    }
+
+    pub fn set_mesh_relay(&self, on: bool) -> Result<()> {
+        Ok(self.lock().set_mesh_relay(on)?)
+    }
+
+    /// Ile cudzych (zaszyfrowanych) wiadomości teraz przewożę.
+    pub fn mesh_carrying(&self) -> Result<u32> {
+        Ok(self.lock().mesh_carrying()?)
+    }
+
+    /// Czy kontakt przekazuje wiadomości innych.
+    pub fn contact_relays(&self, contact_id: i64) -> Result<bool> {
+        Ok(self.lock().contact_relays(contact_id)?)
     }
 
     // --- Skrzynka offline (US-9.1–9.3) ---

@@ -54,7 +54,11 @@ fn deliver(from: &mut Phone, to: &mut Phone, now: i64) -> Vec<Event> {
     for f in frames {
         assert_eq!(f.onion, to.onion, "ramka zaadresowana do innego telefonu");
         assert!(FRAME_SIZES.contains(&f.bytes.len()));
-        events.push(to.core.receive_frame(&f.bytes, now).unwrap());
+        let e = to.core.receive_frame(&f.bytes, now).unwrap();
+        // Ciche wiadomości kontrolne (klucze w pobliżu i mesh) nie są tu sprawdzane.
+        if e != Event::Duplicate {
+            events.push(e);
+        }
         from.core.frame_sent(f.outbox_id, now).unwrap();
     }
     events
@@ -453,10 +457,12 @@ fn out_of_order_delivery_keeps_send_order() {
     let mut frames = bartek.core.due_frames(T0 + 5000).unwrap();
     frames.reverse();
     for f in frames {
-        assert!(matches!(
-            ania.core.receive_frame(&f.bytes, T0 + 6000).unwrap(),
-            Event::MessageReceived { .. }
-        ));
+        let e = ania.core.receive_frame(&f.bytes, T0 + 6000).unwrap();
+        // Poza wiadomościami w kolejce może być cichy klucz mesh.
+        assert!(
+            matches!(e, Event::MessageReceived { .. } | Event::Duplicate),
+            "{e:?}"
+        );
     }
     let texts: Vec<_> = ania
         .core
@@ -683,16 +689,17 @@ fn message_arriving_before_accept_counts_as_acceptance() {
         .iter()
         .map(|f| bartek.core.receive_frame(&f.bytes, T0 + 1).unwrap())
         .collect();
+    // Wiadomość przychodzi pierwsza; spóźnione Accept (i cichy klucz mesh)
+    // są już tylko duplikatami.
+    let real: Vec<_> = ev.iter().filter(|e| **e != Event::Duplicate).collect();
     assert_eq!(
-        ev,
-        vec![
-            Event::MessageReceived {
-                contact_id: ania_id,
-                message_id: mid
-            },
-            Event::Duplicate
-        ]
+        real,
+        vec![&Event::MessageReceived {
+            contact_id: ania_id,
+            message_id: mid
+        }]
     );
+    assert!(ev.contains(&Event::Duplicate));
     assert_eq!(
         bartek.core.contact(ania_id).unwrap().state,
         ContactState::Active

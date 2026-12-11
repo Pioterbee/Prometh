@@ -23,8 +23,11 @@ impl Phone {
 
 fn deliver(from: &mut Phone, to: &mut Phone, now: i64) -> Vec<Event> {
     let mut out = Vec::new();
+    // Tylko ramki do tego telefonu (inne kontakty mogą mieć swoje w kolejce).
     for f in from.core.due_frames(now).unwrap() {
-        assert_eq!(f.onion, to.onion);
+        if f.onion != to.onion {
+            continue;
+        }
         out.push(to.core.receive_frame(&f.bytes, now).unwrap());
         from.core.frame_sent(f.outbox_id, now).unwrap();
     }
@@ -37,8 +40,10 @@ fn pair(a: &mut Phone, b: &mut Phone) -> (ContactId, ContactId) {
         .create_invite(InviteKind::Qr, QR_INVITE_TTL_MS, T0)
         .unwrap();
     let a_in_b = b.core.accept_invite(&qr, T0).unwrap();
-    deliver(b, a, T0);
-    deliver(a, b, T0);
+    for _ in 0..3 {
+        deliver(b, a, T0);
+        deliver(a, b, T0);
+    }
     let b_in_a = a.core.contacts().unwrap()[0].id;
     (b_in_a, a_in_b)
 }
