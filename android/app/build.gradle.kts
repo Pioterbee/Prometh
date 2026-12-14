@@ -15,11 +15,7 @@ android {
         // Kod wersji z historii gita (scripts/build-apk.sh) — ten sam commit daje
         // ten sam kod (powtarzalna kompilacja, TS-9), kolejne commity — wyższy.
         versionCode = (System.getenv("PROMETH_VERSION_CODE") ?: "1").toInt()
-        versionName = "1.0.1"
-        // Numer buildu z GitHub Actions — każda wersja testowa ma wyższy kod.
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.1.0"
-
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,6 +29,25 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+        // Klucz wydań: tylko z GitHub Secrets (workflow „Wydanie”) albo ze
+        // zmiennych środowiska na komputerze właściciela. Nigdy w repozytorium.
+        val releaseStore = System.getenv("PROMETH_KEYSTORE")
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = System.getenv("PROMETH_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PROMETH_KEY_ALIAS")
+                keyPassword = System.getenv("PROMETH_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            // Bez zaciemniania kodu: wydanie ma być sprawdzalne i powtarzalne (TS-9).
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

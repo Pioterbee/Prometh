@@ -55,7 +55,16 @@ echo "==> Kod wersji $PROMETH_VERSION_CODE, czas źródeł $SOURCE_DATE_EPOCH"
 
 ./scripts/build-android-core.sh
 
+# Wariant: debug (wersja testowa, klucz testowy z repozytorium) albo release
+# (wydanie, klucz z PROMETH_KEYSTORE — zob. .github/workflows/wydanie.yml).
+VARIANT="${PROMETH_VARIANT:-debug}"
+case "$VARIANT" in
+  debug) TASK=assembleDebug ;;
+  release) TASK=assembleRelease ;;
+  *) echo "Nieznany wariant: $VARIANT" >&2; exit 1 ;;
+esac
+
 cd android
-./gradlew --no-daemon assembleDebug "$@"
-cd app/build/outputs/apk/debug
+./gradlew --no-daemon "$TASK" "$@"
+cd "app/build/outputs/apk/$VARIANT"
 sha256sum *.apk | tee SHA256SUMS
