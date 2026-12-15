@@ -60,6 +60,37 @@ Albo lokalnie: `./scripts/build-apk.sh` i porównaj `android/app/build/outputs/a
 z plikiem `SHA256SUMS` z wydania (`app-arm64-v8a-debug.apk` = `prometh-testowa.apk`).
 Przypięte są: Rust, Android NDK, JDK, Gradle i wszystkie biblioteki (`Cargo.lock`, Gradle).
 
+## Wydania podpisane kluczem właściciela
+
+Wersja testowa jest podpisana kluczem testowym z repozytorium (`android/app/debug.keystore`) —
+każdy może nim podpisać APK, więc nie nadaje się do publikacji. Wydania (`v1.1.0` itd.) podpisuje
+klucz wydań przechowywany wyłącznie w GitHub Secrets.
+
+**Jednorazowo — klucz** (na własnym komputerze, z JDK 17+):
+
+```bash
+./scripts/nowy-klucz-wydan.sh          # Linux / macOS / Git Bash na Windows
+```
+
+Na Windows bez Git Bash (PowerShell):
+
+```powershell
+keytool -genkeypair -storetype PKCS12 -keystore prometh-wydania.jks -alias prometh `
+  -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=Prometh, O=Pioterbee"
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("prometh-wydania.jks")) | Set-Content PROMETH_KEYSTORE_BASE64.txt
+```
+
+Potem w GitHub: **Settings → Secrets and variables → Actions → New repository secret** — cztery sekrety:
+`PROMETH_KEYSTORE_BASE64` (zawartość pliku `.txt`), `PROMETH_KEYSTORE_PASSWORD`,
+`PROMETH_KEY_ALIAS` (`prometh`), `PROMETH_KEY_PASSWORD` (to samo hasło).
+**Kopia pliku `.jks` i hasła poza komputerem jest obowiązkowa** — bez nich nie da się wydać aktualizacji.
+
+**Każde wydanie:** `git tag v1.1.0 && git push origin v1.1.0` — workflow „Wydanie” zbuduje APK,
+sprawdzi podpis i opublikuje wydanie z sumami SHA-256 i odciskiem certyfikatu.
+
+Przejście z wersji testowej na wydanie wymaga odinstalowania aplikacji (inny klucz) —
+najpierw kopia zapasowa w aplikacji, potem przywrócenie po instalacji.
+
 ## Licencja
 
 Prometh jest wolnym oprogramowaniem na licencji [GNU GPL v3](LICENSE).
