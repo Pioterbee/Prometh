@@ -85,8 +85,10 @@ Potem w GitHub: **Settings → Secrets and variables → Actions → New reposit
 `PROMETH_KEY_ALIAS` (`prometh`), `PROMETH_KEY_PASSWORD` (to samo hasło).
 **Kopia pliku `.jks` i hasła poza komputerem jest obowiązkowa** — bez nich nie da się wydać aktualizacji.
 
-**Każde wydanie:** `git tag v1.1.0 && git push origin v1.1.0` — workflow „Wydanie” zbuduje APK,
-sprawdzi podpis i opublikuje wydanie z sumami SHA-256 i odciskiem certyfikatu.
+**Każde wydanie:** GitHub → **Actions → Wydanie → Run workflow**, w polu wersji wpisz np. `v1.1.0`
+(musi się zgadzać z `versionName` w `android/app/build.gradle.kts`). Workflow zbuduje APK, sprawdzi
+podpis, utworzy znacznik i opublikuje wydanie z sumami SHA-256 i odciskiem certyfikatu.
+Można też wypchnąć znacznik: `git tag v1.1.0 && git push origin v1.1.0`.
 
 Przejście z wersji testowej na wydanie wymaga odinstalowania aplikacji (inny klucz) —
 najpierw kopia zapasowa w aplikacji, potem przywrócenie po instalacji.

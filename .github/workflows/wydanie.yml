@@ -1,7 +1,10 @@
 # Wydanie podpisane kluczem właściciela (nie testowym z repozytorium).
 #
-# Uruchamia się po wypchnięciu znacznika v* (np. `git tag v1.1.0 && git push origin v1.1.0`)
-# albo ręcznie: Actions → „Wydanie” → Run workflow (wtedy tylko build, bez publikacji).
+# Uruchamia się:
+# - przyciskiem: Actions → „Wydanie” → Run workflow → wpisz wersję (np. v1.1.0);
+#   workflow sam utworzy znacznik na bieżącym commicie i opublikuje wydanie
+#   (puste pole = tylko kompilacja i sprawdzenie podpisu, bez publikacji);
+# - po wypchnięciu znacznika v* (np. `git tag v1.1.0 && git push origin v1.1.0`).
 #
 # Wymagane sekrety (Settings → Secrets and variables → Actions):
 #   PROMETH_KEYSTORE_BASE64   — plik .jks zakodowany base64
@@ -14,6 +17,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      wersja:
+        description: "Wersja do opublikowania, np. v1.1.0 (puste = tylko próba)"
+        required: false
+        default: ""
   # Próba bez sekretów: jednorazowy klucz tworzony w zadaniu, bez publikacji.
   pull_request:
     paths:
@@ -51,6 +59,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Wersja wydania
+        env:
+          INPUT: ${{ inputs.wersja }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG=""
+          if [ "$REF_TYPE" = "tag" ]; then TAG="$REF_NAME"; fi
+          if [ -n "$INPUT" ]; then TAG="$INPUT"; fi
+          if [ -n "$TAG" ]; then
+            if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Wersja musi mieć postać vX.Y.Z, np. v1.1.0 (podano: $TAG)"; exit 1
+            fi
+            NAME=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+            if [ "v$NAME" != "$TAG" ]; then
+              echo "::error::Wersja $TAG nie zgadza się z versionName w build.gradle.kts ($NAME)"; exit 1
+            fi
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Wersja do publikacji: ${TAG:-brak (tylko próba)}"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -121,11 +149,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Publikacja wydania
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.TAG != '' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           cd android/app/build/outputs/apk/release
           mv *arm64-v8a*.apk "prometh-$TAG.apk"
