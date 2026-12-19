@@ -107,6 +107,7 @@ fun ContactsScreen(nav: Navigator) {
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+                item { WatchersBanner(onReview = { nav.push(Screen.Settings) }) }
                 if (needsBackup) {
                     item {
                         Text(

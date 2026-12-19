@@ -307,7 +307,7 @@
     <string name="read_receipts">Potwierdzenia przeczytania</string>
     <string name="read_receipts_info">Wyłączone: nie wysyłasz ich i nie widzisz cudzych.</string>
     <string name="screen_security">Ochrona ekranu</string>
-    <string name="screen_security_info">Blokuje zrzuty i nagrywanie ekranu, ukrywa podgląd w ostatnich aplikacjach.</string>
+    <string name="screen_security_info">Blokuje zrzuty, nagrywanie ekranu i odczyt ekranu przez asystentów (także AI), ukrywa podgląd w ostatnich aplikacjach. Domyślnie włączona.</string>
     <string name="onion_not_ready">Adres w sieci Tor jeszcze niegotowy</string>
     <string name="show_intro">Pokaż wprowadzenie</string>
     <string name="deleting">Usuwanie…</string>
@@ -371,4 +371,22 @@
     <string name="mesh_relay">Przekazuj wiadomości innych (mesh)</string>
     <string name="mesh_relay_info">Zaszyfrowane wiadomości Twoich kontaktów mogą jechać przez Twój telefon do osób poza ich zasięgiem — do 3 przeskoków, przez 24 godziny. Nie możesz ich przeczytać ani zobaczyć, kto je wysłał.</string>
     <string name="mesh_carrying">Przewozisz %1$d zaszyfrowanych wiadomości innych osób</string>
+    <string name="notif_new_message">Nowa wiadomość</string>
+    <string name="ai_shield_title">Ochrona przed AI na telefonie</string>
+    <string name="ai_shield_info">Szyfrowanie chroni wiadomości w drodze, ale na tym telefonie muszą zostać odszyfrowane. Inne aplikacje — także asystenci AI — mogą je zobaczyć przez powiadomienia, ekran albo klawiaturę, jeśli dasz im taki dostęp. Prometh zamyka, co może: zrzuty i odczyt ekranu przez system są blokowane (Ochrona ekranu), klawiatura dostaje prośbę, żeby nie uczyła się wpisywanego tekstu, a skopiowany tekst jest oznaczony jako poufny.</string>
+    <string name="notif_content_title">Powiadomienia pokazują:</string>
+    <string name="notif_content_full">Nadawcę i treść</string>
+    <string name="notif_content_sender">Tylko nadawcę</string>
+    <string name="notif_content_none">Tylko „Nowa wiadomość”</string>
+    <string name="notif_content_full_warning">Każda aplikacja z dostępem do powiadomień (np. asystent AI) przeczyta Twoje wiadomości.</string>
+    <string name="watchers_title">Aplikacje, które widzą ekran lub powiadomienia</string>
+    <string name="watchers_none">Żadna — nikt nie ma dostępu do ułatwień dostępu ani do powiadomień.</string>
+    <string name="watchers_info">Prometh nie może ich zablokować. Jeśli nie znasz aplikacji albo jej nie ufasz, wyłącz jej dostęp w ustawieniach telefonu.</string>
+    <string name="watcher_screen">widzi i obsługuje ekran (ułatwienia dostępu)</string>
+    <string name="watcher_notifications">czyta powiadomienia</string>
+    <string name="watcher_system_suffix"> · aplikacja systemowa</string>
+    <string name="watcher_trust">Znam tę aplikację — nie przypominaj</string>
+    <string name="watchers_open_accessibility">Ułatwienia dostępu</string>
+    <string name="watchers_open_notifications">Dostęp do powiadomień</string>
+    <string name="watchers_banner">%1$s może czytać ekran albo powiadomienia — także Twoje wiadomości. Dotknij, aby sprawdzić.</string>
 </resources>

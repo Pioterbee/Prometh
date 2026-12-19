@@ -59,9 +59,10 @@ object Notifications {
             .setContentIntent(openApp(context, null))
             .build()
 
-    /** Powiadomienie o wiadomości od kontaktu (US-4.3): nadawca i treść. */
-    fun message(context: Context, contactId: Long, title: String, text: String) {
+    /** Powiadomienie o wiadomości od kontaktu (US-4.3); co widać — [AiShield.notificationContent]. */
+    fun message(context: Context, contactId: Long, rawTitle: String, rawText: String) {
         if (!canNotify(context)) return
+        val (title, text) = AiShield.notificationTexts(AiShield.notificationContent(context), rawTitle, rawText)
         val n = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_prometh)
             .setContentTitle(title)
@@ -70,6 +71,8 @@ object Notifications {
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(openApp(context, contactId))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(context, CHANNEL_MESSAGES))
             .build()
         try {
             NotificationManagerCompat.from(context).notify(1000 + contactId.toInt(), n)
@@ -78,11 +81,20 @@ object Notifications {
         }
     }
 
+    /** Na zablokowanym ekranie zawsze tylko „Nowa wiadomość”. */
+    private fun lockScreenVersion(context: Context, channel: String): Notification =
+        NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_prometh)
+            .setContentTitle("Prometh")
+            .setContentText(tr(R.string.notif_new_message))
+            .build()
+
     private fun groupNotificationId(groupId: String) = 100_000 + (groupId.hashCode() and 0xffff)
 
     /** Powiadomienie o wiadomości w grupie: nazwa grupy, nadawca i treść. */
-    fun group(context: Context, groupId: String, title: String, text: String) {
+    fun group(context: Context, groupId: String, rawTitle: String, rawText: String) {
         if (!canNotify(context)) return
+        val (title, text) = AiShield.notificationTexts(AiShield.notificationContent(context), rawTitle, rawText)
         val id = groupNotificationId(groupId)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -99,6 +111,8 @@ object Notifications {
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(pending)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(context, CHANNEL_MESSAGES))
             .build()
         try {
             NotificationManagerCompat.from(context).notify(id, n)

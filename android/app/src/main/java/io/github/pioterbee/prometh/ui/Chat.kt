@@ -1,5 +1,6 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.AiShield
 import io.github.pioterbee.prometh.Voice
 import androidx.compose.material.icons.filled.Delete
 import androidx.core.content.ContextCompat
@@ -9,8 +10,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import io.github.pioterbee.prometh.R
 import io.github.pioterbee.prometh.tr
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -668,8 +667,7 @@ private fun Bubble(
                 if (m.text.isNotBlank()) {
                     DropdownMenuItem(text = { Text(tr(R.string.copy_text)) }, onClick = {
                         menu = false
-                        context.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
+                        AiShield.copySensitive(context, m.text)
                     })
                 }
                 DropdownMenuItem(text = { Text(tr(R.string.details)) }, onClick = {

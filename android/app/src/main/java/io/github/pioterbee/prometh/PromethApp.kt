@@ -355,6 +355,9 @@ object Prefs {
 
     private fun prefs(context: Context) = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
+    /** Ustawienia dla innych części aplikacji (np. [AiShield]). */
+    fun raw(context: Context) = prefs(context)
+
     fun onboardingDone(context: Context): Boolean = prefs(context).getBoolean(ONBOARDING_DONE, false)
 
     fun setOnboardingDone(context: Context, done: Boolean) {
@@ -367,7 +370,9 @@ object Prefs {
         prefs(context).edit().putBoolean(ASKED_NOTIFICATIONS, true).apply()
     }
 
-    fun secureScreen(context: Context): Boolean = prefs(context).getBoolean("secure_screen", false)
+    // Domyślnie włączona: zrzuty, nagrywanie i podgląd ekranu przez asystentów AI
+    // nie widzą rozmów (etap 19). Można wyłączyć w ustawieniach.
+    fun secureScreen(context: Context): Boolean = prefs(context).getBoolean("secure_screen", true)
 
     fun setSecureScreen(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("secure_screen", on).apply()
