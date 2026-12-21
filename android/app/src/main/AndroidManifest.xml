@@ -30,6 +30,17 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- allowBackup=false: rozmowy nie trafiają do kopii Google (US-6.1) -->
+    <!-- Ochrona przed AI (etap 19): żeby pokazać, które programy mają dostęp do ekranu
+         (ułatwienia dostępu) albo do powiadomień — tylko odczyt nazw, bez QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.accessibilityservice.AccessibilityService" />
+        </intent>
+        <intent>
+            <action android:name="android.service.notification.NotificationListenerService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".PromethApp"
         android:allowBackup="false"

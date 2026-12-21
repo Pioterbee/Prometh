@@ -1,12 +1,11 @@
 package io.github.pioterbee.prometh.ui
 
+import io.github.pioterbee.prometh.AiShield
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import io.github.pioterbee.prometh.R
 import io.github.pioterbee.prometh.tr
 import io.github.pioterbee.prometh.trq
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -555,8 +554,7 @@ private fun GroupBubble(
                 }
                 DropdownMenuItem(text = { Text(tr(R.string.copy_text)) }, onClick = {
                     menu = false
-                    context.getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText("Prometh", m.text))
+                    AiShield.copySensitive(context, m.text)
                 })
                 if (mine) {
                     DropdownMenuItem(text = { Text(tr(R.string.delivered_to)) }, onClick = {

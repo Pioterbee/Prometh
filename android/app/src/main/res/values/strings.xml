@@ -308,7 +308,7 @@
     <string name="read_receipts">Read receipts</string>
     <string name="read_receipts_info">When off, you don’t send them and don’t see others’.</string>
     <string name="screen_security">Screen security</string>
-    <string name="screen_security_info">Blocks screenshots and screen recording, hides the preview in recent apps.</string>
+    <string name="screen_security_info">Blocks screenshots, screen recording and screen reading by assistants (including AI), hides the preview in recent apps. On by default.</string>
     <string name="onion_not_ready">Tor address not ready yet</string>
     <string name="show_intro">Show introduction</string>
     <string name="deleting">Deleting…</string>
@@ -370,4 +370,22 @@
     <string name="mesh_relay">Pass on others’ messages (mesh)</string>
     <string name="mesh_relay_info">Your contacts’ encrypted messages can travel through your phone to people out of their range — up to 3 hops, for 24 hours. You can’t read them or see who sent them.</string>
     <string name="mesh_carrying">Carrying %1$d encrypted messages for others</string>
+    <string name="notif_new_message">New message</string>
+    <string name="ai_shield_title">Protection from AI on this phone</string>
+    <string name="ai_shield_info">Encryption protects messages on the way, but on this phone they have to be decrypted. Other apps — including AI assistants — can see them through notifications, the screen or the keyboard if you give them such access. Prometh closes what it can: screenshots and the system’s screen reading are blocked (Screen security), the keyboard is asked not to learn what you type, and copied text is marked as confidential.</string>
+    <string name="notif_content_title">Notifications show:</string>
+    <string name="notif_content_full">Sender and message</string>
+    <string name="notif_content_sender">Sender only</string>
+    <string name="notif_content_none">Only “New message”</string>
+    <string name="notif_content_full_warning">Every app with notification access (for example an AI assistant) will read your messages.</string>
+    <string name="watchers_title">Apps that can see the screen or notifications</string>
+    <string name="watchers_none">None — no app has accessibility or notification access.</string>
+    <string name="watchers_info">Prometh can’t block them. If you don’t know an app or don’t trust it, turn off its access in the phone settings.</string>
+    <string name="watcher_screen">sees and controls the screen (accessibility)</string>
+    <string name="watcher_notifications">reads notifications</string>
+    <string name="watcher_system_suffix"> · system app</string>
+    <string name="watcher_trust">I know this app — don’t remind me</string>
+    <string name="watchers_open_accessibility">Accessibility</string>
+    <string name="watchers_open_notifications">Notification access</string>
+    <string name="watchers_banner">%1$s can read your screen or notifications — also your messages. Tap to check.</string>
 </resources>

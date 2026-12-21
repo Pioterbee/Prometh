@@ -1,7 +1,10 @@
 package io.github.pioterbee.prometh
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.View
+import io.github.pioterbee.prometh.ui.IncognitoKeyboard
 import android.view.WindowManager
 import androidx.compose.runtime.LaunchedEffect
 import androidx.fragment.app.FragmentActivity
@@ -22,6 +25,12 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         handle(intent)
         AppState.secureScreen = Prefs.secureScreen(this)
+        // Treść ekranu nie trafia do systemowego „przechwytywania treści”, z którego
+        // korzystają funkcje inteligencji systemu (etap 19).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.decorView.importantForContentCapture =
+                View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
         setContent {
             // Ochrona ekranu (US-7.5): blokuje zrzuty i nagrywanie, a w „ostatnich
             // aplikacjach” system pokazuje pusty ekran zamiast rozmowy.
@@ -33,10 +42,13 @@ class MainActivity : FragmentActivity() {
                 }
             }
             PromethTheme {
-                PromethRoot(
-                    pendingInvite = pendingInvite.value,
-                    onInviteHandled = { pendingInvite.value = null },
-                )
+                // Klawiatura w trybie incognito w każdym polu tekstowym (etap 19).
+                IncognitoKeyboard {
+                    PromethRoot(
+                        pendingInvite = pendingInvite.value,
+                        onInviteHandled = { pendingInvite.value = null },
+                    )
+                }
             }
         }
     }
@@ -50,6 +62,8 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (AppLock.of(this).shouldLock(AppState.backgroundSince)) AppState.locked = true
         AppState.inForeground = true
+        // Lista programów z dostępem do ekranu lub powiadomień mogła się zmienić.
+        AppState.changed()
         // Przy otwartej aplikacji połączenie jest stałe w każdym trybie (US-4.4).
         if (PromethApp.instance.core != null) PowerMode.apply(this)
         PromethApp.instance.flush()
