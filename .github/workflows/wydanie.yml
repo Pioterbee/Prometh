@@ -99,7 +99,22 @@ jobs:
           KP: ${{ secrets.PROMETH_KEY_PASSWORD }}
         run: |
           umask 077
-          echo "$KS" | base64 -d > "$RUNNER_TEMP/prometh-wydania.jks"
+          KSF="$RUNNER_TEMP/prometh-wydania.jks"
+          # Wklejony tekst może mieć spacje albo końce linii Windows (\r\n) — pomijamy je.
+          if ! printf '%s' "$KS" | tr -d ' \t\r\n' | base64 -d > "$KSF" 2>/dev/null || [ ! -s "$KSF" ]; then
+            echo "::error::Sekret PROMETH_KEYSTORE_BASE64 nie jest poprawnym tekstem base64. Wklej go ponownie (zawartość pliku .jks zakodowana base64, w całości)."
+            exit 1
+          fi
+          # Czy to magazyn kluczy, czy hasło i alias pasują — zanim zacznie się kompilacja.
+          if ! keytool -list -keystore "$KSF" -storepass "$KSP" >/dev/null 2>&1; then
+            echo "::error::Nie da się otworzyć magazynu kluczy: złe hasło w PROMETH_KEYSTORE_PASSWORD albo PROMETH_KEYSTORE_BASE64 zawiera inny plik niż .jks."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$KSF" -storepass "$KSP" -alias "$KA" >/dev/null 2>&1; then
+            echo "::error::W magazynie nie ma klucza o aliasie z PROMETH_KEY_ALIAS (oczekiwany np. prometh)."
+            exit 1
+          fi
+          echo "Magazyn kluczy poprawny."
           {
             echo "PROMETH_KEYSTORE=$RUNNER_TEMP/prometh-wydania.jks"
             echo "PROMETH_KEYSTORE_PASSWORD=$KSP"
